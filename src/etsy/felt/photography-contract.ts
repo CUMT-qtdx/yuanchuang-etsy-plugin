@@ -7,7 +7,7 @@ export interface CompositionTarget { version: '1.1'; heightRatio: number; top: n
 export type RichSceneTheme = 'christmas' | 'halloween' | 'autumn' | 'woodland' | 'study' | 'lifestyle'
 
 // 真实光学融合规范：强制按新场景重新布光、柔和轮廓光包裹毛毡细纤维、自然接触阴影与真实浅景深，消除“抠图 P 上去”观感。
-const PHOTOREALISTIC_INTEGRATION = 'PHOTOREALISTIC INTEGRATION: Re-light the entire product so its highlight direction, shadow side, ambient fill and colour temperature genuinely match the new environment—never keep flat or mismatched studio lighting from the source photo. Let subtle ambient bounce and soft rim light catch the fine outer wool fibers so product edges blend optically into the scene with zero hard cutout halo or pasted-on look. Ground every resting base with soft natural ambient-occlusion contact shadows aligned to the scene light direction, coherent camera eye-level perspective and realistic scale relative to nearby surfaces. Capture as one unified real photograph on a 50mm-85mm lens with natural shallow depth of field (entire product crisp in focus, midground and background softening into organic lens bokeh with subtle real camera texture).'
+const PHOTOREALISTIC_INTEGRATION = 'PHOTOREALISTIC INTEGRATION: Re-light the entire product so its highlight direction, shadow side, ambient fill and colour temperature genuinely match the new environment—never keep flat or mismatched studio lighting from the source photo. Let subtle ambient bounce and soft rim light blend the soft matte wool edges optically into the scene with zero hard cutout halo or pasted-on look. Ground every resting base with soft natural ambient-occlusion contact shadows aligned to the scene light direction, coherent camera eye-level perspective and realistic scale relative to nearby surfaces. Capture as one unified real photograph on a 50mm-85mm lens with natural shallow depth of field (entire product crisp in focus, midground and background softening into organic lens bokeh with subtle real camera texture).'
 
 // 数值框约束整组商品在最终画幅中的高度，阴影和背景道具不计入。
 // 悬挂与俯拍平铺改为居中留白，避免强压底边裁断顶部挂绳或破坏平铺平衡。
@@ -89,7 +89,7 @@ export function photographicEnvironment(
   }
 
   const closing = settings.photography_preset === 'hanging-display'
-    ? 'Keep true product colours, real gravity-guided hanging physics, soft ambient rim light through outer wool fibers, and crisp wool/embroidery detail across the entire subject while the distant background softens into natural photographic bokeh.'
+    ? 'Keep true product colours, real gravity-guided hanging physics, soft ambient edge light matching the scene, and crisp wool/embroidery detail across the entire subject while the distant background softens into natural photographic bokeh.'
     : settings.photography_preset === 'flat-lay'
       ? 'Keep true product colours, even diffused overhead illumination, soft close contact shadows directly beneath every piece and sharp wool/embroidery detail across the entire flat-lay.'
       : PHOTOREALISTIC_INTEGRATION
