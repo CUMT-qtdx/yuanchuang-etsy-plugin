@@ -5,8 +5,8 @@ import fs from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
-const { chromium } = createRequire('C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/package.json')('playwright')
-const evidence = new URL('../../evidence/', import.meta.url)
+const { chromium } = createRequire(import.meta.url)('playwright')
+const evidence = new URL('../out/update-browser/', import.meta.url)
 await fs.mkdir(evidence, { recursive: true })
 
 let progress = { phase: 'idle', receivedBytes: 0, totalBytes: 8388608, updatedAt: Date.now() }
@@ -102,6 +102,7 @@ try {
   await page.getByRole('progressbar', { name: '更新下载进度' }).waitFor()
   await page.screenshot({ path: fileURLToPath(new URL('update-downloading.png', evidence)) })
   await page.getByText('安装器 SHA-256 校验失败，未执行任何安装', { exact: true }).waitFor()
+  assert.equal(await page.getByRole('link', { name: '最新安装包' }).getAttribute('href'), 'https://github.com/CUMT-qtdx/yuanchuang-etsy-plugin/releases/latest')
   assert.equal(restarts, 0)
 
   // 5. 再次点击「立即更新」→ 下载校验通过后自动尝试安装 → 被忙任务拦截保留在弹窗内提示

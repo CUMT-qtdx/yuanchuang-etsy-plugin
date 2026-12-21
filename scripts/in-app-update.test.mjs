@@ -5,7 +5,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { AppUpdateService } from '../src/in-app-update.ts'
+import { AppUpdateService, updateHome } from '../src/in-app-update.ts'
 import { compareReleaseVersions, releaseInfo, REPOSITORY } from '../src/release-discovery.ts'
 import { checkForUpdate, clearUpdateCache } from '../src/updater.ts'
 import { PLUGIN_VERSION } from '../src/protocol.ts'
@@ -84,8 +84,27 @@ test('下载后文件被改动，交接前再次校验并拒绝',async t=>{
 test('下载中断可重新尝试；重启后读到独立进程的结果',async t=>{
  let calls=0;const{service,root}=await setup(t,{fetchFn:async()=>{if(!calls++)throw Error('网络断开');return new Response(bytes)}})
  await service.download('2.1.2');assert.equal((await settled(service)).phase,'failed');await service.download('2.1.2');assert.equal((await settled(service)).phase,'ready')
- const file=path.join(root,'plugin-updates/yuanchuang/state.json');await fs.writeFile(file,'\ufeff'+JSON.stringify({phase:'failed',version:'2.1.2',message:'已恢复旧版',rolledBack:true,receivedBytes:0,totalBytes:0,updatedAt:Date.now()}))
+ const file=path.join(root,'plugin-updates/yuanchuang/state.json');await fs.writeFile(file,'\ufeff'+JSON.stringify({phase:'failed',version:nextReleaseVersion(PLUGIN_VERSION),message:'已恢复旧版',rolledBack:true,receivedBytes:0,totalBytes:0,updatedAt:Date.now()}))
  const other=new AppUpdateService({dataDirectory:root,busy:async()=>false});assert.equal((await other.status()).rolledBack,true)
+})
+test('升级按实际插件路径定位，不受自定义图片目录或另一个宿主影响', () => {
+  const home = path.join(os.tmpdir(), '工作 数据')
+  assert.equal(updateHome(path.join(home, 'profiles/desktop/node_modules/@dickpy/dsh-imagegen/lib/index.js'), 'elsewhere'), home)
+  assert.equal(updateHome(path.join(home, 'profiles/desktop/node_modules/.pnpm/store/node_modules/@dickpy/dsh-imagegen/lib/index.js')), home)
+  assert.equal(updateHome('dev/index.js', home), home)
+})
+test('重启后按运行版本核实结果，过时的更新交接不会永久锁定按钮', async t => {
+  const { root, service } = await setup(t)
+  await fs.mkdir(service.root, { recursive: true })
+  async function restart(phase, version, age) {
+    await fs.writeFile(path.join(service.root, 'state.json'), JSON.stringify({ phase, version, updatedAt: Date.now() - age }))
+    return new AppUpdateService({dataDirectory:root,busy:async()=>false}).status()
+  }
+  const next = nextReleaseVersion(PLUGIN_VERSION)
+  assert.equal((await restart('completed', next, 0)).phase, 'failed')
+  assert.equal((await restart('installing', next, 1000)).phase, 'installing')
+  assert.equal((await restart('restarting', next, 100000)).phase, 'failed')
+  assert.equal((await restart('failed', PLUGIN_VERSION, 100000)).phase, 'completed')
 })
 test('更新交接脚本强杀残留进程时容忍已自行退出的子进程，不因竞态中断回滚',async()=>{
  const script=await fs.readFile(new URL('../distribution/windows/Apply-Update.ps1',import.meta.url),'utf8')

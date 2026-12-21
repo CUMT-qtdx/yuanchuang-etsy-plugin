@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import { imageDataRoot } from '../image-storage-path.ts'
-import { stripReasoning, type ChatOptions, type PromptModelConfig } from '../prompt-enhancer.ts'
+import { PlanOutputError, stripReasoning, type ChatOptions, type PromptModelConfig } from '../prompt-enhancer.ts'
 import type { EtsyModelSettings, StudioModelChoices } from './types.ts'
 
 export const HOST_MODEL_URL = 'dsh-host://selected-model'
@@ -112,10 +112,12 @@ export class EtsyHostModel {
         if (chunk.type === 'usage') record.usage = chunk.usage
         if (chunk.type === 'finish') {
           terminal = true
+          if (options.requireCompletePlan && /^(length|max[-_]?tokens|limit)$/i.test(chunk.reason?.kind ?? '')) throw new PlanOutputError('分析模型输出达到长度上限，方案被截断')
           if (chunk.reason?.kind !== 'stop') throw new Error(`${chunk.reason?.failure?.code ?? chunk.reason?.kind ?? 'UNKNOWN'}: ${chunk.reason?.failure?.message ?? '模型未正常完成输出'}`)
         }
       }
       answer = stripReasoning(answer)
+      if (options.requireCompletePlan && terminal && !answer) throw new PlanOutputError('分析模型返回了空内容')
       if (!terminal || !answer) throw new Error('DSH 模型没有返回完整的可见文本')
       record.status = 'completed'; record.answer = answer; record.finishedAt = Date.now()
       await writeFile(file, JSON.stringify(record, null, 2), { mode: 0o600 })

@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 using System.Security.Cryptography;
 
 class Installer : Form {
-    TextBox appPath, log; Button install, choose; CheckBox launch;
+    TextBox appPath, dataPath, log; Button install, choose, chooseData; CheckBox launch;
     const string PluginVersion = "__PLUGIN_VERSION__";
     static string Quote(string s) { return "\"" + s.Replace("\"", "") + "\""; }
     static string Extract() {
@@ -41,7 +41,7 @@ class Installer : Form {
         }
     }
     Installer() {
-        Text = "元创插件一键安装 · " + PluginVersion; ClientSize = new Size(690, 450);
+        Text = "元创插件一键安装 · " + PluginVersion; ClientSize = new Size(690, 516);
         Font = new Font("Microsoft YaHei UI", 10); StartPosition = FormStartPosition.CenterScreen;
         FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false;
         Controls.Add(new Label { Text = "元创生图插件 · 安装与更新", Font = new Font(Font.FontFamily, 18, FontStyle.Bold), Location = new Point(24, 20), AutoSize = true });
@@ -55,14 +55,23 @@ class Installer : Form {
                 if (dialog.ShowDialog() == DialogResult.OK) appPath.Text = dialog.FileName;
             }
         };
-        launch = new CheckBox { Text = "安装成功后打开 DeepSeek Harness", Checked = true, Location = new Point(26, 200), AutoSize = true }; Controls.Add(launch);
-        install = new Button { Text = "安装 / 更新", Location = new Point(472, 194), Size = new Size(190, 40), BackColor = Color.FromArgb(45, 110, 210), ForeColor = Color.White, FlatStyle = FlatStyle.Flat }; Controls.Add(install);
-        log = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Location = new Point(26, 250), Size = new Size(636, 170), BackColor = Color.White };
+        Controls.Add(new Label { Text = "数据目录留空可自动识别。自定义安装可选含 profiles 文件夹的 DSH 数据目录。", Location = new Point(26, 194), AutoSize = true });
+        dataPath = new TextBox { Location = new Point(26, 222), Size = new Size(503, 29) }; Controls.Add(dataPath);
+        chooseData = new Button { Text = "选择数据目录", Location = new Point(542, 220), Size = new Size(120, 32) }; Controls.Add(chooseData);
+        chooseData.Click += delegate {
+            using (FolderBrowserDialog dialog = new FolderBrowserDialog { Description = "选择含 profiles 文件夹的 DSH 数据目录", ShowNewFolderButton = false }) {
+                if (dialog.ShowDialog() == DialogResult.OK) dataPath.Text = dialog.SelectedPath;
+            }
+        };
+        launch = new CheckBox { Text = "安装成功后打开 DeepSeek Harness", Checked = true, Location = new Point(26, 266), AutoSize = true }; Controls.Add(launch);
+        install = new Button { Text = "安装 / 更新", Location = new Point(472, 260), Size = new Size(190, 40), BackColor = Color.FromArgb(45, 110, 210), ForeColor = Color.White, FlatStyle = FlatStyle.Flat }; Controls.Add(install);
+        log = new TextBox { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Location = new Point(26, 316), Size = new Size(636, 170), BackColor = Color.White };
         log.Text = "就绪。点击「安装 / 更新」即可开始。\r\n已有项目、图片和设置会保留。"; Controls.Add(log);
         install.Click += async delegate {
-            install.Enabled = false; choose.Enabled = false; appPath.Enabled = false;
+            install.Enabled = choose.Enabled = appPath.Enabled = chooseData.Enabled = dataPath.Enabled = launch.Enabled = false;
             string args = "-ResultFile " + Quote(Path.Combine(Path.GetTempPath(), "yuanchuang-install-" + Guid.NewGuid().ToString("N") + ".json"));
             if (appPath.Text.Trim().Length > 0) args += " -AppPath " + Quote(appPath.Text.Trim());
+            if (dataPath.Text.Trim().Length > 0) args += " -DataDirectory " + Quote(dataPath.Text.Trim().TrimEnd('\\', '/'));
             if (!launch.Checked) args += " -NoLaunch";
             log.Clear(); string dir = null;
             try {
@@ -71,7 +80,7 @@ class Installer : Form {
                 log.AppendText(code == 0 ? "\r\n完成。进入主程序的「生图」查看插件。" : "\r\n请按上方提示处理后重新安装。");
                 install.Text = code == 0 ? "重新安装" : "重试安装";
             } catch (Exception ex) { log.AppendText("安装未完成：" + ex.Message); }
-            finally { install.Enabled = true; choose.Enabled = true; appPath.Enabled = true; if (dir != null) { try { Directory.Delete(dir, true); } catch {} } }
+            finally { install.Enabled = choose.Enabled = appPath.Enabled = chooseData.Enabled = dataPath.Enabled = launch.Enabled = true; if (dir != null) { try { Directory.Delete(dir, true); } catch {} } }
         };
         FormClosing += delegate(object sender, FormClosingEventArgs e) { if (!install.Enabled) { e.Cancel = true; log.AppendText("安装正在进行，请等待完成。\r\n"); } };
     }

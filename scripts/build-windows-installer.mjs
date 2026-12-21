@@ -7,6 +7,7 @@ import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { isInstallerVersion } from './release-version.mjs'
+import { rolldown } from 'rolldown'
 
 if (process.platform !== 'win32') throw new Error('请在 Windows 上构建安装器')
 const root = fileURLToPath(new URL('../', import.meta.url))
@@ -83,7 +84,14 @@ try {
     if (/^[A-Za-z0-9_.-]+\.js$/.test(name)) files[`lib/${name}`] = sha(await fs.readFile(path.join(pkg, 'lib', name)))
   }
   if (!files['lib/index.js'] || !files['lib/client.js']) throw new Error('缺少插件构建文件，请先执行 pnpm build')
-  const release = { version, package: packageName, sha256: sha(await fs.readFile(bundle)), files, bundledDependencies: manifest.dependencies, host: 'DeepSeek Harness Windows x64', containsAccounts: false, installerRevision: 'single-exe-1' }
+  // 随安装器离线提供解包和锁文件读写工具，员工电脑不需要安装 Node.js 或 npm。
+  const updateScript = path.join(payload, 'update-existing.cjs')
+  const builder = await rolldown({
+    input: path.join(root, 'distribution/windows/update-existing.mjs'), platform: 'node',
+    resolve: { alias: { tar: createRequire(npmCli).resolve('tar') } },
+  })
+  try { await builder.write({ file: updateScript, format: 'cjs', codeSplitting: false }) } finally { await builder.close() }
+  const release = { version, package: packageName, sha256: sha(await fs.readFile(bundle)), updateSha256: sha(await fs.readFile(updateScript)), files, bundledDependencies: manifest.dependencies, host: 'DeepSeek Harness Windows x64', containsAccounts: false, installerRevision: 'single-exe-2' }
   await fs.writeFile(path.join(payload, 'release.json'), JSON.stringify(release, null, 2))
   const script = await fs.readFile(path.join(root, 'distribution/windows/install-plugin.ps1'), 'utf8')
   await fs.writeFile(path.join(payload, 'install-offline.ps1'), '\uFEFF' + script.replace(/^\uFEFF/, ''))

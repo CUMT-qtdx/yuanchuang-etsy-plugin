@@ -49,7 +49,7 @@ export function materialAnalysisV2(stage: 'planning' | 'identity' | 'quality'): 
 每个方案在原有同一次JSON输出中增加两个字段：
 designBrief：简洁英文，只写主体、数量、造型、配色、表情、姿态、服装配件及该方案变化，不重复材料工艺、摄影参数或禁止词清单。
 materialPlan:{"parts":[{"part":"...","material":"...","treatment":"felt"}]}：part使用任何实际部件名称；material用简短英文写该部件唯一目标材料；treatment为felt（立体针毡）、retain（按此材料保留）、unspecified（未知）。只记录存在或明确新增的部件，不凑清单，不推断实物成分。衣服可以是布、针织或毡片，配件可以是任意材料；不要因它们出现在主体附近就同化成针毡。黑色珠眼及原图明确可见的硬质珠类、金属小件默认 retain，不归羊毛，material 写可见珠面或微弱高光；角色鼻头、脸颊和手脚除非原图明确是光滑硬珠，否则默认按 felt 哑光羊毛毡处理，不要画成反光塑料珠。
-若参考图或需求属于毛毡挂件/吊饰/圣诞球/圣诞袜/树挂/钥匙扣等小挂件，在 feltProfile 中标记 "productForm":"ornament"（桌面摆件/人物动物玩偶标记 "figurine"）；同时将可见的麻绳挂环（jute twine loop）、细棉挂绳（thin cotton hanging string）、微型金属羊眼钉/挂环（tiny metal eyelet）及表层手工刺绣缝线（hand-embroidered wool/cotton thread motifs）在 materialPlan 中记为 retain，保留原材与自然连接，不要同化成粗毛毡条。原prompt字段可与designBrief相同，保持原有JSON兼容。
+若参考图或需求属于毛毡挂件/吊饰/圣诞球/圣诞袜/树挂/钥匙扣等小挂件，在 feltProfile 中标记 "productForm":"ornament"（桌面摆件/人物动物玩偶标记 "figurine"）；同时将可见的麻绳挂环（jute twine loop）、细棉挂绳（thin cotton hanging string）、微型金属羊眼钉/挂环（tiny metal eyelet）及表层手工刺绣缝线（hand-embroidered wool/cotton thread motifs）在 materialPlan 中记为 retain，保留原材与自然连接，不要同化成粗毛毡条。每个方案的英文造型简报只写一次，由系统自动复用。
 发送前在本次规划回答内统一每个部件的材料意图：一个部件只有一份材料决定。材质放materialPlan，设计放designBrief；不要输出思考过程，也不新增分析调用。`
 }
 

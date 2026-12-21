@@ -9,6 +9,7 @@ Write-Output '更新程序已启动'
 $job=$null
 $validated=$false
 $pathsValidated=$false
+$startedInstall=$false
 function Hash([string]$File){
   $stream=[IO.File]::OpenRead($File);$algorithm=[Security.Cryptography.SHA256]::Create()
   try{return ([BitConverter]::ToString($algorithm.ComputeHash($stream))).Replace('-','').ToLowerInvariant()}
@@ -65,10 +66,14 @@ try{
   }
   State 'installing' '正在安装新版插件'
   $args=@('--silent','--no-launch','--app',('"'+$job.application+'"'),'--data',('"'+$data+'"'),'--result',('"'+$job.receipt+'"'))
+  $startedInstall=$true
   $process=Start-Process -FilePath $job.installer -ArgumentList $args -WindowStyle Hidden -Wait -PassThru
   $receipt=if(Test-Path -LiteralPath $job.receipt){Get-Content -LiteralPath $job.receipt -Raw -Encoding UTF8|ConvertFrom-Json}else{$null}
   $actual=Get-Content -LiteralPath (Join-Path $profile 'node_modules\@dickpy\dsh-imagegen\package.json') -Raw -Encoding UTF8|ConvertFrom-Json
-  if($process.ExitCode -ne 0 -or -not $receipt.success -or $actual.version -ne $job.version){throw '新版安装未完成，正在恢复旧版'}
+  if($process.ExitCode -ne 0 -or -not $receipt.success -or $receipt.version -ne $job.version -or $actual.version -ne $job.version){
+    if($receipt.error){throw $receipt.error}
+    throw '安装器未返回正确的版本回执，请完全退出后手动安装。'
+  }
   State 'completed' ('已更新到 '+$actual.version)
 }catch{
   $message=$_.Exception.Message;$rolledBack=$false
@@ -76,7 +81,14 @@ try{
   if($job -and $pathsValidated -and -not $validated){State 'failed' ('更新未开始：'+$message)}
   if($job -and $validated){
     $message|Set-Content -LiteralPath $job.logFile -Encoding UTF8
-    if($oldPackage){try{
+    # 未进入安装，或安装器已自行恢复时，不能再让包管理器重装整个桌面配置。
+    $unchanged=$false
+    try{
+      $current=Get-Content -LiteralPath (Join-Path $profile 'node_modules\@dickpy\dsh-imagegen\package.json') -Raw -Encoding UTF8|ConvertFrom-Json
+      $unchanged=$current.version -eq $job.previousVersion
+    }catch{}
+    if($startedInstall -and $unchanged){$rolledBack=$true}
+    if($startedInstall -and -not $unchanged -and $oldPackage -and $current.version -ne $job.version){try{
       $env:DSH_HOME=$job.dataDirectory;$env:ELECTRON_RUN_AS_NODE=$null
       $cli=Join-Path (Split-Path -Parent $job.application) 'resources\runtime\cli\bin\dsh.cmd'
       $args=@('plugin','--profile','desktop','add','--save-exact','--offline',$oldPackage,'--config.auto-install-peers=false')
@@ -85,7 +97,7 @@ try{
       $restored=Get-Content -LiteralPath (Join-Path $job.dataDirectory 'profiles\desktop\node_modules\@dickpy\dsh-imagegen\package.json') -Raw -Encoding UTF8|ConvertFrom-Json
       $rolledBack=$LASTEXITCODE -eq 0 -and $restored.version -eq $job.previousVersion
     }catch{}}
-    State 'failed' ($(if($rolledBack){'更新未完成，已恢复旧版。'}else{'更新未完成：'+$message})) $rolledBack
+    State 'failed' ($(if($rolledBack){'仍在使用旧版。'+$message}else{'更新未完成：'+$message})) $rolledBack
   }
 }finally{
   if($job -and $validated -and (Test-Path -LiteralPath $job.application)){

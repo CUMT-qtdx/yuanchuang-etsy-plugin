@@ -41,6 +41,7 @@ export function AppUpdateButton(): React.JSX.Element {
   const live = useRef(true)
   const autoApply = useRef(false)
   const applying = useRef(false)
+  const shownFailure = useRef<number>()
 
   const check = async (manual = false): Promise<void> => {
     if (checking) return
@@ -67,7 +68,15 @@ export function AppUpdateButton(): React.JSX.Element {
     try {
       const result = await post<{ ok: true; progress: UpdateProgress }>(UPDATE_API.status)
       if (live.current) {
-        if (result.progress.phase === 'failed') autoApply.current = false
+        if (result.progress.phase === 'failed') {
+          autoApply.current = false
+          applying.current = false
+          setBusy(false)
+          if (shownFailure.current !== result.progress.updatedAt) {
+            shownFailure.current = result.progress.updatedAt
+            setOpen(true)
+          }
+        }
         setProgress(result.progress)
       }
     } catch { /* 退出和重启期间连接暂时断开，等待应用重新打开。 */ }
@@ -196,6 +205,9 @@ export function AppUpdateButton(): React.JSX.Element {
           <p className={css.status} role="status" data-error={progress.phase === 'failed' ? 'true' : undefined}>{progress.message}</p>
         ) : null}
         {message ? <p className={css.status} role="status" data-error={hasUpdate ? 'true' : undefined}>{message}</p> : null}
+        {progress?.phase === 'failed' ? <p>若重启后仍是旧版，请从「应用 → 退出」完全退出，再运行
+          <a href="https://github.com/CUMT-qtdx/yuanchuang-etsy-plugin/releases/latest" target="_blank" rel="noreferrer">最新安装包</a>。
+        </p> : null}
         <div className={css.actions}>
           <button type="button" className={css.cancelBtn} disabled={locking} onClick={dismiss}>{hasUpdate ? '取消' : '关闭'}</button>
           {hasUpdate

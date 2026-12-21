@@ -252,8 +252,12 @@ export interface ChatOptions {
   content: string | ChatPart[]
   temperature?: number
   maxTokens?: number
+  /** 规划要求完整输出，其他用途沿用各自的解析策略。 */
+  requireCompletePlan?: boolean
   signal?: AbortSignal
 }
+
+export class PlanOutputError extends Error {}
 
 /**
  * Run one chat completion and return the cleaned visible answer.
@@ -289,9 +293,13 @@ export async function chatComplete(config: PromptModelConfig, options: ChatOptio
   })
   const body = await responseJson(response)
   const choices = Array.isArray(body.choices) ? body.choices : []
+  if (options.requireCompletePlan && (choices[0] as { finish_reason?: string } | undefined)?.finish_reason === 'length') {
+    throw new PlanOutputError('分析模型输出达到长度上限，方案被截断')
+  }
   const content = choices[0] !== null && typeof choices[0] === 'object'
     ? (choices[0] as { message?: { content?: unknown } }).message?.content
     : undefined
+  if (options.requireCompletePlan && (typeof content !== 'string' || !stripReasoning(content).trim())) throw new PlanOutputError('分析模型返回了空内容')
   if (typeof content !== 'string' || content.trim() === '') throw new Error('chat model returned an empty answer')
   const answer = stripReasoning(content)
   if (answer === '') throw new Error('chat model returned only reasoning content (empty <think> payload)')

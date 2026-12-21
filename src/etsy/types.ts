@@ -13,7 +13,16 @@ export type CreationTask = 'redesign' | 'felt-conversion' | 'flat-to-felt'
 export type ReferenceRole = 'subject' | 'detail' | 'material' | 'palette' | 'view'
 export interface DesignReference { file: string; role: ReferenceRole; note: string }
 export interface ReferenceInput { dataUrl: string; role: ReferenceRole; note: string }
-export interface PlanningOptions { count: number; task: CreationTask; references: ReferenceInput[]; previousDirections?: string[]; photography?: PhotographySettings; visualRuleVersion?: string; materialPreset?: import('./felt/types.ts').MaterialPreset }
+export interface PlanningOptions {
+  count: number
+  task: CreationTask
+  references: ReferenceInput[]
+  previousDirections?: string[]
+  photography?: PhotographySettings
+  visualRuleVersion?: string
+  materialPreset?: import('./felt/types.ts').MaterialPreset
+  beforeRetry?: (reason: string) => Promise<void>
+}
 export type ViewAngle = 'front' | 'three-quarter' | 'left' | 'right' | 'back'
 /** 给生图模型用的英文形象记录；basis 是生成时中文 locks 的快照，员工改过中文记录后自动失效。 */
 export interface IdentityEnglish { summary: string; locks: string[]; basis: string }

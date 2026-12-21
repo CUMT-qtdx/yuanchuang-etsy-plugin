@@ -5,7 +5,8 @@ import path from 'node:path'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { PLUGIN_VERSION, type UpdateInfo, type UpdateProgress } from './protocol.ts'
-import { imageDataRoot } from './image-storage-path.ts'
+import { homedir } from 'node:os'
+import { compareReleaseVersions, normalizedVersion } from './release-discovery.ts'
 import { checkForUpdate } from './updater.ts'
 
 export interface AppUpdateOptions {
@@ -19,6 +20,11 @@ export interface AppUpdateOptions {
   userDataDirectory?: string
 }
 type Downloaded = { version: string; file: string; sha256: string; size: number }
+// 图片可单独迁到其他磁盘。升级必须定位加载当前插件的宿主目录。
+export function updateHome(moduleFile: string, configuredHome?: string): string {
+  const match = /^(.*)[\\/]profiles[\\/]desktop[\\/]node_modules[\\/]/i.exec(moduleFile)
+  return path.resolve(match?.[1] || configuredHome?.trim() || path.join(homedir(), '.dsh'))
+}
 const initial = (): UpdateProgress => ({ phase: 'idle', receivedBytes: 0, totalBytes: 0, updatedAt: Date.now() })
 export class AppUpdateService {
   private state: UpdateProgress = initial()
@@ -32,7 +38,7 @@ export class AppUpdateService {
   private options: AppUpdateOptions
   constructor(options: AppUpdateOptions) {
     this.options = options
-    this.dataDirectory = path.resolve(options.dataDirectory ?? path.dirname(imageDataRoot()))
+    this.dataDirectory = path.resolve(options.dataDirectory ?? updateHome(fileURLToPath(import.meta.url), process.env.DSH_HOME))
     this.root = path.join(this.dataDirectory, 'plugin-updates', 'yuanchuang')
   }
   private async persist(): Promise<void> {
@@ -56,6 +62,20 @@ export class AppUpdateService {
     if (['installing', 'restarting'].includes(this.state.phase)) {
       try { this.state = JSON.parse((await readFile(path.join(this.root, 'state.json'), 'utf8')).replace(/^\uFEFF/, '')) as UpdateProgress } catch {}
     }
+    const target = normalizedVersion(this.state.version)
+    if (target && ['restarting', 'installing', 'failed', 'completed'].includes(this.state.phase)) {
+      const comparison = compareReleaseVersions(PLUGIN_VERSION, target)
+      if (!this.transferWork && comparison >= 0 && this.state.phase !== 'completed') {
+        this.state = { ...initial(), phase: 'completed', version: PLUGIN_VERSION, message: `已更新到 ${PLUGIN_VERSION}` }
+      } else if (!this.handoff && comparison < 0 && this.state.phase === 'completed') {
+        this.state = { ...this.state, phase: 'failed', message: `当前仍在运行 ${PLUGIN_VERSION}，请完全退出后重新打开，或使用安装包更新。` }
+      } else if (comparison < 0 && ['restarting', 'installing'].includes(this.state.phase)
+        && Date.now() - this.state.updatedAt > (this.state.phase === 'restarting' ? 90_000 : 300_000)) {
+        this.handoff = false
+        this.state = { ...this.state, phase: 'failed', message: '更新程序长时间没有响应，请完全退出后使用安装包更新。' }
+      }
+      if (this.state.phase === 'failed') this.handoff = false
+    }
     return { ...this.state }
   }
   private check(force = false): Promise<UpdateInfo> { return this.options.check?.(force) ?? checkForUpdate(fetch, Date.now(), force) }
@@ -67,7 +87,7 @@ export class AppUpdateService {
       if (this.state.version !== version) throw new Error('另一个版本正在下载，请等待完成')
       return { ...this.state }
     }
-    if (this.handoff) throw new Error('已进入安装交接，请等待重启')
+    if (this.handoff || ['restarting', 'installing'].includes(this.state.phase)) throw new Error('已进入安装交接，请等待重启')
     const info = await this.check(true)
     if (!info.updateAvailable || info.latestVersion !== version || !info.installer) throw new Error('该版本不是当前可更新的正式版本')
     if (this.downloaded?.version === version && this.state.phase === 'ready') return { ...this.state }

@@ -318,14 +318,38 @@ export class EtsyWorkflow {
       return
     }
     if (!job) return
-    const { product, config, call } = job, controller = new AbortController()
+    const { product, config } = job, controller = new AbortController()
+    let call = job.call
     this.controllers.set(call.id, controller)
-    const timer = setTimeout(() => controller.abort(new Error('参考图分析超时，未自动重试')), product.options.timeoutMs)
+    const startTimer = () => setTimeout(() => controller.abort(new Error('参考图分析超时，未启动生图')), product.options.timeoutMs)
+    let timer = startTimer()
     try {
       const planner = this.deps.client?.plan ?? liveEtsyModels.plan!
       const references: ReferenceInput[] = await Promise.all(product.referenceFiles.map(async (file, index) => ({ dataUrl: await this.store.dataUrl(id, file), role: product.designReferences?.[index]?.role ?? (index === 0 ? 'subject' : 'detail'), note: product.designReferences?.[index]?.note ?? '' })))
       const count = product.images.filter(image => image.kind !== 'view').length
-      const work = planner(config, product.facts, references[0].dataUrl, product.creativity ?? 'balanced', controller.signal, { count, task: product.creationTask ?? 'redesign', references, previousDirections: product.previousDirections,
+      // 重试单独记账，给用户选择的张数和后续检查、文案预留原有额度。
+      const beforeRetry = (reason: string) => this.tx(async () => {
+        const current = this.find(id)
+        controller.signal.throwIfAborted()
+        if (this.disposed || current.cancelled || current.planning?.status !== 'running') throw new Error('分析已停止')
+        const remaining = count * (1 + Number(current.options.autoCheck) + Number(current.copyTiming === 'all'))
+        if (current.calls.length + 1 + remaining > current.options.maxCalls) throw new Error(`${reason}。调用额度不足以自动重试，请提高本轮调用上限。`)
+        clearTimeout(timer)
+        call.status = 'failed'; call.error = reason; call.finishedAt = Date.now()
+        current.planning.attempts++
+        const previousCalls = current.calls.length
+        const next = await this.reserve(current, 'planning', id, config.model).catch(error => {
+          current.calls.length = previousCalls
+          current.planning!.attempts--
+          throw error
+        })
+        if (!next) throw new Error('分析调用额度不足')
+        this.controllers.delete(call.id)
+        call = next
+        this.controllers.set(call.id, controller)
+        timer = startTimer()
+      })
+      const work = planner(config, product.facts, references[0].dataUrl, product.creativity ?? 'balanced', controller.signal, { count, beforeRetry, task: product.creationTask ?? 'redesign', references, previousDirections: product.previousDirections,
         visualRuleVersion: product.visualRuleVersion ?? FELT_RULES_VERSION, materialPreset: CURRENT_MATERIAL, photography: effectivePhotography(normalizePhotography(product.photography, defaultPhotography(product.creationTask)), product.facts.requirements) })
       const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }))
       const plan = validateReferencePlan({ ...await Promise.race([work, aborted]), creativity: creativityMode(product.creativity), materialPreset: CURRENT_MATERIAL }, count)

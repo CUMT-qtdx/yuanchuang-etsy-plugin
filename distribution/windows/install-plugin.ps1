@@ -3,6 +3,7 @@ $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 $OutputEncoding=[Console]::OutputEncoding
 $receipt=$null
+$installLock=$null
 function Hash([string]$File) {
   $stream=[IO.File]::OpenRead($File);$algorithm=[Security.Cryptography.SHA256]::Create()
   try { return ([BitConverter]::ToString($algorithm.ComputeHash($stream))).Replace('-','').ToLowerInvariant() }
@@ -55,18 +56,34 @@ try {
   if(-not(Test-Path -LiteralPath $cli -PathType Leaf)){throw '此主程序缺少官方插件安装工具，请更新 DeepSeek Harness。'}
   if(-not $DataDirectory){$DataDirectory=$env:DSH_HOME}
   if(-not $DataDirectory){$DataDirectory=[Environment]::GetEnvironmentVariable('DSH_HOME','User')}
-  if(-not $DataDirectory){$DataDirectory=Join-Path $env:USERPROFILE '.dsh'}
+  if(-not $DataDirectory){
+    $defaultHome=Join-Path $env:USERPROFILE '.dsh'
+    $siblingHome=Join-Path (Split-Path -Parent $appRoot) 'desktop-data'
+    $candidates=@(@($defaultHome,$siblingHome) | Select-Object -Unique | Where-Object {Test-Path -LiteralPath (Join-Path $_ 'profiles\desktop\node_modules\@dickpy\dsh-imagegen\package.json')})
+    if($candidates.Count -gt 1){throw '找到了多个元创插件，请选择平时使用的 DSH 数据目录。'}
+    $DataDirectory=if($candidates.Count -eq 1){$candidates[0]}else{$defaultHome}
+  }
   $DataDirectory=[IO.Path]::GetFullPath($DataDirectory)
   $profile=Join-Path $DataDirectory 'profiles\desktop'
   if($CheckOnly){
     $receipt=@{success=$true;version=$manifest.version;application=$exe;dataDirectory=$DataDirectory;checkOnly=$true}
   } else {
-    $active=@(Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue|Where-Object {try{$_.Path -eq $exe}catch{$false}})
+    # 旧版脚本可能在最后一个子进程释放文件前就启动了新版安装器。
+    $deadline=[DateTime]::UtcNow.AddSeconds($(if($ResultFile -and $NoLaunch){20}else{2}))
+    do {
+      $active=@(Get-Process -Name 'DeepSeek Harness' -ErrorAction SilentlyContinue|Where-Object {try{$_.Path -eq $exe}catch{$false}})
+      if($active.Count -eq 0){break}
+      Start-Sleep -Milliseconds 400
+    }while([DateTime]::UtcNow -lt $deadline)
     if($active.Count -gt 0){throw '请先保存任务，在 DeepSeek Harness 的「应用 → 退出」中完全退出，再点击安装。'}
     if(-not(Test-Path -LiteralPath (Join-Path $profile 'package.json'))){throw '请先打开 DeepSeek Harness 一次，再从「应用 → 退出」退出，然后重新安装。'}
+    try{
+      $installLock=[IO.File]::Open((Join-Path $DataDirectory 'yuanchuang-install.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
+    }catch{throw '有其他安装任务正在进行，或当前用户无法写入这个数据目录。'}
     Write-Output ('正在安装元创插件 '+$manifest.version)
     Write-Output ('主程序：'+$exe)
-    Write-Output '离线安装依赖，请保持窗口打开。'
+    Write-Output ('数据目录：'+$DataDirectory)
+    Write-Output '正在离线安装，请保持窗口打开。'
     $stamp=[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
     $backup=Join-Path $DataDirectory ('plugin-backups\yuanchuang-offline-'+$stamp)
     New-Item -ItemType Directory -Path $backup -Force|Out-Null
@@ -92,10 +109,24 @@ try {
     $previousHome=$env:DSH_HOME;$previousElectron=$env:ELECTRON_RUN_AS_NODE
     try {
       $env:DSH_HOME=$DataDirectory;$env:ELECTRON_RUN_AS_NODE=$null
-      # 使用主程序自带的官方 CLI；离线选项保证安装不依赖 npm 下载。
-      $arguments=@('plugin','--profile','desktop','add','--offline','--save-exact',$savedPackage,'--store-dir',$store,'--config.auto-install-peers=false')
-      & $cli @arguments *> $log
-      if($LASTEXITCODE -ne 0){throw ('官方安装工具执行失败，详细日志：'+$log)}
+      $installed=Join-Path $profile 'node_modules\@dickpy\dsh-imagegen'
+      $registered=(Get-Content -LiteralPath (Join-Path $profile 'package.json') -Raw -Encoding UTF8|ConvertFrom-Json).dependencies.'@dickpy/dsh-imagegen'
+      if($registered -and (Test-Path -LiteralPath (Join-Path $installed 'package.json') -PathType Leaf)){
+        $method='targeted'
+        $update=Join-Path $PSScriptRoot 'update-existing.cjs'
+        if((Hash $update) -ne $manifest.updateSha256){throw '升级程序校验失败，请重新下载安装器。'}
+        $env:ELECTRON_RUN_AS_NODE='1'
+        $arguments=@($update,$DataDirectory,$savedPackage,(Join-Path $PSScriptRoot 'release.json'),$backup)
+        $quoted=@($arguments | ForEach-Object {'"'+$_+'"'})
+        $process=Start-Process -FilePath $exe -ArgumentList $quoted -WorkingDirectory $PSScriptRoot -RedirectStandardOutput $log -RedirectStandardError ($log+'.err') -WindowStyle Hidden -PassThru -Wait
+        if($process.ExitCode -ne 0){throw ('元创插件更新未完成，请查看日志：'+$log+'.err')}
+      }else{
+        # 首次安装仍由宿主登记插件。
+        $method='cli'
+        $arguments=@('plugin','--profile','desktop','add','--offline','--save-exact',$savedPackage,'--store-dir',$store,'--config.auto-install-peers=false')
+        & $cli @arguments *> $log
+        if($LASTEXITCODE -ne 0){throw ('官方安装工具执行失败，详细日志：'+$log)}
+      }
     }finally{$env:DSH_HOME=$previousHome;$env:ELECTRON_RUN_AS_NODE=$previousElectron}
     $installed=Join-Path $profile 'node_modules\@dickpy\dsh-imagegen'
     $actual=Get-Content -LiteralPath (Join-Path $installed 'package.json') -Raw -Encoding UTF8|ConvertFrom-Json
@@ -108,11 +139,15 @@ try {
       $p=Join-Path $installed ('node_modules\'+$dependency.Name+'\package.json')
       if((Get-Content -LiteralPath $p -Raw -Encoding UTF8|ConvertFrom-Json).version -ne $dependency.Value){throw ('依赖版本校验失败：'+$dependency.Name)}
     }
-    $receipt=@{success=$true;version=$actual.version;installerRevision='single-exe-1';application=$exe;dataDirectory=$DataDirectory;backup=$backup;log=$log;offline=$true;modelCalls=0}
+    $receipt=@{success=$true;version=$actual.version;installerRevision='single-exe-2';method=$method;application=$exe;dataDirectory=$DataDirectory;backup=$backup;log=$log;offline=$true;modelCalls=0}
     $receipt|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $logs 'yuanchuang-offline-latest.json') -Encoding UTF8
     Write-Output ('安装成功：'+$actual.version)
     Write-Output '打开 DeepSeek Harness，点击「生图」即可使用。'
-    if(-not $NoLaunch){Start-Process -FilePath $exe -WorkingDirectory $appRoot -WindowStyle Normal}
+    if(-not $NoLaunch){
+      $env:DSH_HOME=$DataDirectory
+      $env:ELECTRON_RUN_AS_NODE=$null
+      Start-Process -FilePath $exe -WorkingDirectory $appRoot -WindowStyle Normal
+    }
   }
   if($ResultFile){$receipt|ConvertTo-Json|Set-Content -LiteralPath $ResultFile -Encoding UTF8}
   exit 0
@@ -121,4 +156,6 @@ try {
   Write-Output ('安装未完成：'+$message)
   if($ResultFile){@{success=$false;error=$message}|ConvertTo-Json|Set-Content -LiteralPath $ResultFile -Encoding UTF8}
   exit 1
+}finally{
+  if($installLock){$installLock.Dispose()}
 }

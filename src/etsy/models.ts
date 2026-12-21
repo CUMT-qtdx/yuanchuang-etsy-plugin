@@ -1,5 +1,5 @@
 import { normalizePreservationChecks, preservationReviewInstructions } from './design-preservation.ts'
-import { chatComplete, jsonPayload, type ChatOptions, type PromptModelConfig } from '../prompt-enhancer.ts'
+import { chatComplete, jsonPayload, PlanOutputError, stripReasoning, type ChatOptions, type PromptModelConfig } from '../prompt-enhancer.ts'
 import type { CopyContext, DesignPlan, EtsyCopy, ProductFacts, QualityReport, ReferencePlan, VisionContext, PlanningOptions, IdentitySpec } from './types.ts'
 import { creativityMode, designChangeAxes, referencePlannerSystem } from './design-strategy.ts'
 import { FELT_RULES_VERSION, feltAnalysisInstructions, normalizeFeltProfile, normalizeProfileV2 } from './felt/composer.ts'
@@ -198,34 +198,71 @@ function normalizeTemplateSlots(value: unknown): DesignPlan['templateSlots'] | u
   const slots = Object.fromEntries(Object.entries(limits).map(([key, limit]) => [key, text(row[key]).slice(0, limit)]).filter(([, value]) => !!value)) as DesignPlan['templateSlots']
   return slots && Object.keys(slots).length ? slots : undefined
 }
-export function validateReferencePlan(value: unknown, count = 4): ReferencePlan {
+export function validateReferencePlan(value: unknown, count = 4, allowSurplus = false): ReferencePlan {
   const raw = record(value)
   const v2 = raw.materialPreset === STUDIO_MATERIAL_V2
   const preserve = raw.creativity === 'preserve'
-  if (!Array.isArray(raw.plans) || raw.plans.length !== count) throw new Error(`参考图分析必须返回${count === 4 ? '四个' : count + '个'}设计方案`)
-  const plans = raw.plans.map((value, index) => {
+  if (!Array.isArray(raw.plans)) throw new PlanOutputError('分析模型返回的 JSON 缺少 plans 方案列表')
+  const required = count === 4 ? '四个' : count + '个'
+  if (raw.plans.length < count || (!allowSurplus && raw.plans.length !== count)) throw new PlanOutputError(`需要${required}设计方案，实际返回了 ${raw.plans.length} 个`)
+  const plans: DesignPlan[] = []
+  const prompts = new Set<string>(), directions = new Set<string>()
+  for (const value of raw.plans) {
+    const index = plans.length
     const row = { ...record(value) }
     if (v2 && text(row.designBrief).length >= 30) row.prompt = row.designBrief
-    if (!text(row.name) || !text(row.direction) || text(row.prompt).length < 30 || (!preserve && !strings(row.changes).length)) throw new Error('设计方案缺少名称、变化说明或完整提示词')
+    const prompt = text(row.prompt).slice(0, 12000), direction = text(row.direction).slice(0, 200)
+    if (!text(row.name) || !direction || prompt.length < 30 || (!preserve && !strings(row.changes).length)) {
+      if (allowSurplus && raw.plans.length > count) continue
+      throw new PlanOutputError('设计方案缺少名称、变化说明或完整提示词')
+    }
+    if (!preserve && (prompts.has(prompt) || directions.has(direction))) {
+      if (allowSurplus && raw.plans.length > count) continue
+      throw new PlanOutputError('各方案必须有不同设计方向和提示词')
+    }
+    prompts.add(prompt); directions.add(direction)
     const changeAxes = [...new Set(strings(row.changeAxes).filter(axis => (designChangeAxes as readonly string[]).includes(axis)))]
     const templateSlots = normalizeTemplateSlots(row.templateSlots)
     const changesEn = englishList(row.changesEn, strings(row.changes))
     const v2Profile = v2 ? { ...normalizeProfileV2(row.feltProfile), materialPlan: normalizeMaterialPlanV2(row.materialPlan ?? record(row.feltProfile).materialPlan).plan } : undefined
-    return { id: `plan-${index + 1}`, name: text(row.name).slice(0, 60), direction: text(row.direction).slice(0, 200), changes: strings(row.changes), ...(changesEn ? { changesEn } : {}), prompt: text(row.prompt).slice(0, 12000), ...(v2 && text(row.designBrief).length >= 30 ? { designBrief: text(row.designBrief).slice(0, 12000) } : {}), ...(changeAxes.length ? { changeAxes } : {}), ...(v2Profile ? { feltProfile: v2Profile } : row.feltProfile ? { feltProfile: normalizeFeltProfile(row.feltProfile) } : {}), ...(templateSlots ? { templateSlots } : {}) }
-  })
-  if (!preserve && (new Set(plans.map(plan => plan.prompt)).size !== count || new Set(plans.map(plan => plan.direction)).size !== count)) throw new Error('各方案必须有不同设计方向和提示词')
-  if (preserve && !strings(raw.keep).length) throw new Error('原封不动规划缺少原款保留清单')
+    plans.push({ id: `plan-${index + 1}`, name: text(row.name).slice(0, 60), direction, changes: strings(row.changes), ...(changesEn ? { changesEn } : {}), prompt, ...(v2 && text(row.designBrief).length >= 30 ? { designBrief: prompt } : {}), ...(changeAxes.length ? { changeAxes } : {}), ...(v2Profile ? { feltProfile: v2Profile } : row.feltProfile ? { feltProfile: normalizeFeltProfile(row.feltProfile) } : {}), ...(templateSlots ? { templateSlots } : {}) })
+    if (plans.length === count) break
+  }
+  if (plans.length !== count) throw new PlanOutputError(`返回了 ${raw.plans.length} 个方案，其中有效 ${plans.length} 个，需要${required}`)
+  if (preserve && !strings(raw.keep).length) throw new PlanOutputError('原封不动规划缺少原款保留清单')
   return { name: text(raw.name).slice(0, 120) || '参考图商品设计', summary: text(raw.summary), keep: strings(raw.keep), ...(englishList(raw.keepEn, strings(raw.keep)) ? { keepEn: englishList(raw.keepEn, strings(raw.keep)) } : {}), uncertainties: strings(raw.uncertainties), plans, ...(['needle_felt_v1_0', 'needle_felt_v1_0_2', STUDIO_MATERIAL_V2].includes(String(raw.materialPreset)) ? { materialPreset: raw.materialPreset as import('./felt/types.ts').MaterialPreset } : {}), ...(raw.feltProfile ? { feltProfile: v2 ? normalizeProfileV2(raw.feltProfile) : normalizeFeltProfile(raw.feltProfile) } : {}), ...(typeof raw.visualRuleVersion === 'string' ? { visualRuleVersion: raw.visualRuleVersion } : {}), ...(raw.strategyVersion === 2 ? { strategyVersion: 2 as const, creativity: creativityMode(raw.creativity), task: raw.task as ReferencePlan['task'], references: raw.references as ReferencePlan['references'] } : {}) }
 }
 export function createEtsyModels(complete: (config: PromptModelConfig, options: ChatOptions) => Promise<string> = chatComplete): EtsyModels { return {
   async plan(config, facts, image, creativity, signal, options) {
     const mode = creativityMode(creativity)
     const references = options?.references.length ? options.references : [{ dataUrl: image, role: 'subject' as const, note: '' }]
-    const answer = await complete(config, { signal, temperature: mode === 'preserve' ? 0.2 : 0.65, maxTokens: (options?.count ?? 4) > 4 ? 9000 : 5000,
+    const count = options?.count ?? 4
+    const request: ChatOptions = { signal, requireCompletePlan: true, temperature: mode === 'preserve' ? 0.2 : 0.65, maxTokens: count > 4 ? 12000 : count === 4 ? 8000 : 5000,
       system: referencePlannerSystem(mode, options) + '\n' + feltAnalysisInstructions('planning', options?.visualRuleVersion, options?.materialPreset) + (options?.photography ? `\n摄影与构图设置（不能改头身比例）：${photographyBlock(options.photography, 'minimal', facts.requirements)}\n${compositionBlock(options.photography)}` : ''),
       content: [{ type: 'text', text: `商品类别与已确认资料：${JSON.stringify(knownFacts(facts))}；创新程度：${creativity}；${mode === 'preserve' ? '空的额外要求代表保留原款设计，按任务转换材质和摄影，不自动改款。' : '空的额外要求代表自动规划，不要要求员工填写提示词。'}` }, ...references.map(reference => ({ type: 'image_url' as const, image_url: { url: reference.dataUrl } }))],
-    })
-  const plan = validateReferencePlan({ ...record(jsonPayload(answer)), creativity: mode, ...(options?.materialPreset ? { materialPreset: options.materialPreset } : {}) }, options?.count ?? 4)
+    }
+    const analyze = async (retry = false): Promise<ReferencePlan> => {
+      signal.throwIfAborted()
+      const answer = await complete(config, retry ? { ...request, system: request.system + `\n上一次方案不完整。请重新输出一个完整的 JSON 对象，plans 恰好包含 ${count} 个有效方案。保留全部必填字段，压缩重复描述，不要附加解释。` } : request)
+      signal.throwIfAborted()
+      const visible = stripReasoning(answer).trim()
+      if (!visible) throw new PlanOutputError('分析模型返回了空内容')
+      const parsed = jsonPayload(visible)
+      if (parsed === undefined) {
+        const partial = visible.includes('{') && !/[}\]]\s*(?:```)?$/.test(visible)
+        throw new PlanOutputError(partial ? '分析模型返回的 JSON 不完整，可能被截断' : '分析模型没有返回有效的 JSON，请检查模型是否支持看图')
+      }
+      return validateReferencePlan({ ...record(parsed), creativity: mode, ...(options?.materialPreset ? { materialPreset: options.materialPreset } : {}) }, count, true)
+    }
+    let plan: ReferencePlan
+    try { plan = await analyze() } catch (error) {
+      if (!(error instanceof PlanOutputError) || signal.aborted) throw error
+      await options?.beforeRetry?.(error.message)
+      try { plan = await analyze(true) } catch (retryError) {
+        if (!(retryError instanceof PlanOutputError) || signal.aborted) throw retryError
+        throw new PlanOutputError(`已自动重新分析 1 次，${retryError.message}。未启动生图。`)
+      }
+    }
     plan.feltProfile = options?.materialPreset === STUDIO_MATERIAL_V2 ? normalizeProfileV2(plan.feltProfile) : normalizeFeltProfile(plan.feltProfile, `${plan.name} ${plan.summary}`)
     const inheritedForm = plan.feltProfile.productForm
     plan.plans = plan.plans.map(item => {
