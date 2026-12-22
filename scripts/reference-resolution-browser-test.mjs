@@ -38,7 +38,7 @@ try{
  const taskBox=await page.getByLabel('创作任务',{exact:true}).boundingBox(),resolutionBox=await resolution.boundingBox()
  assert.ok(Math.abs(taskBox.y-resolutionBox.y)<3&&resolutionBox.x>taskBox.x,'任务与分辨率应按红框并排')
  await resolution.selectOption('2k');await page.reload();await resolution.waitFor();assert.equal(await resolution.inputValue(),'2k','重开空白工作台保留选择')
- await page.getByRole('slider',{name:'探索图片数量',exact:true}).fill('2')
+ await page.getByRole('slider',{name:'生成图片数量',exact:true}).fill('2')
  await page.getByLabel('参考图片',{exact:true}).setInputFiles({name:'mock.png',mimeType:'image/png',buffer:mockDesignImage(0)})
  await page.getByLabel('补充想法（可不填）').fill('分辨率验收，保留原设计')
  await page.screenshot({path:path.join(evidence,'resolution-2k-layout.png')})

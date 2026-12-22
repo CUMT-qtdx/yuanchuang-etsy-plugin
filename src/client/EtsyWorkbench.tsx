@@ -12,7 +12,7 @@ import { listingText } from '../etsy/listing-text.ts'
 
 const defaultFacts: ProductFacts = { name: '', type: 'physical_felt', requirements: '', materials: '', dimensions: '', packaging: '', processing: '', delivery: '', personalization: '', confirmed: false, authenticityConfirmed: false }
 const labels: Record<string, string> = { queued: '等待', running: '处理中', completed: '完成', failed: '失败', cancelled: '已取消', unknown: 'UNKNOWN · 需核对', skipped: '未检测' }
-const imageUrl = (id: string, file: string): string => `${ETSY_API}/image?id=${encodeURIComponent(id)}&file=${encodeURIComponent(file)}`
+const imageUrl = (id: string, file: string): string => `${ETSY_API}/image?id=${encodeURIComponent(id)}&file=${encodeURIComponent(file)}&preview=2`
 export function EtsyWorkbench(props: { request: () => GenerateRequest; existingImages?: GeneratedImage[]; allowGenerate?: boolean; scope?: ImageGenScope; onClose?: () => void; onEdit?: (dataUrl: string, prompt: string) => void }): React.JSX.Element {
   const [facts, setFacts] = useState<ProductFacts>(() => {
     try { return { ...defaultFacts, ...JSON.parse(localStorage.getItem('etsy-product-draft') || '{}') } } catch { return defaultFacts }

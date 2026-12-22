@@ -5,6 +5,7 @@ import type { GenerationTask, GenerateRequest, GeneratedImage } from '../protoco
 import type { GenerationTaskQueue } from '../task-queue.ts'
 import type { PromptModelConfig } from '../prompt-enhancer.ts'
 import { EtsyStore } from './store.ts'
+import { prepareGeneratedImage } from '../metadata/generated.ts'
 import { liveEtsyModels, mergeCopyRepair, validateCopy, validateReferencePlan, type EtsyModels } from './models.ts'
 import { emptyStage, type CreationGroup, type CreativityMode, type CallRecord, type CopyContext, type EtsyProduct, type ProductImage, type ProductStart, type ReferencePlan, type Stage, type FinalDesign, type ViewAngle, type ReferenceInput } from './types.ts'
 import { selectedCopy, productStages } from './selected-copy.ts'
@@ -115,13 +116,21 @@ export class EtsyWorkflow {
     if (!product) throw new Error('找不到商品项目')
     return product
   }
-  async list(): Promise<EtsyProduct[]> {
+  async list(scope?: 'products' | 'hoop' | 'reorder'): Promise<EtsyProduct[]> {
     await this.ready; await this.serial
-    return structuredClone(this.products)
+    // 宿主的活动任务检查仍遍历全部工作台，用户界面只读取对应的创作记录。
+    return structuredClone(!scope ? this.products : this.products.filter(item =>
+      scope === 'products' ? !item.creative : item.creative?.kind === scope))
   }
   async get(id: string): Promise<EtsyProduct> {
     await this.ready; await this.serial
     return structuredClone(this.find(id))
+  }
+  /** 一次加载多张缩略图时，仅取对应文件的处理记录，避免反复复制整份创作档案。 */
+  async previewImage(id: string, file: string) {
+    await this.ready; await this.serial
+    const report = this.find(id).images.find(row => row.files.includes(file))?.metadata
+    return this.store.displayImage(id, file, report)
   }
   async configureModels(action: () => Promise<void>): Promise<void> {
     await this.tx(async () => {
@@ -151,18 +160,21 @@ export class EtsyWorkflow {
       const existing = this.products.find(product => product.requestKey === input.requestKey)
       if (existing) return structuredClone(existing)
       const { image, images, feltContext: _previousFelt, ...request } = input.generation
-      // 新请求一律使用当前材质规则；旧版本只保留在历史图片记录中，不再用于发出请求。
-      if (request.materialPreset !== undefined) normalizeMaterialPreset(request.materialPreset)
-      request.materialPreset = CURRENT_MATERIAL
-      const photography = normalizePhotography(input.photography, { ...defaultPhotography(input.creationTask ?? 'redesign'), ...(request.size !== 'auto' ? { aspect_ratio: request.size } : {}) })
-      photographyBlock(effectivePhotography(photography, input.facts.requirements), 'minimal', input.facts.requirements)
+      // 绣绷和排序走同一队列，使用自己的成品提示词，避免叠加羊毛毡材质和摄影规则。
+      let photography: EtsyProduct['photography']
+      if (!input.creative) {
+        if (request.materialPreset !== undefined) normalizeMaterialPreset(request.materialPreset)
+        request.materialPreset = CURRENT_MATERIAL
+        photography = normalizePhotography(input.photography, { ...defaultPhotography(input.creationTask ?? 'redesign'), ...(request.size !== 'auto' ? { aspect_ratio: request.size } : {}) })
+        photographyBlock(effectivePhotography(photography, input.facts.requirements), 'minimal', input.facts.requirements)
+      }
       const product: EtsyProduct = {
         schema: 1, source: reference ? 'reference' : existingImage ? 'existing-image' : 'generated', id: randomUUID(), requestKey: input.requestKey, createdAt: Date.now(), updatedAt: Date.now(), revision: 0,
-        facts: structuredClone(input.facts), factsRevision: 1, visualRuleVersion: FELT_RULES_VERSION,
-        photography,
+        facts: structuredClone(input.facts), factsRevision: 1,
+        ...(input.creative ? { creative: structuredClone(input.creative) } : { visualRuleVersion: FELT_RULES_VERSION, photography }),
         ...(reference ? { creationTask: input.creationTask ?? 'redesign', copyTiming: input.copyTiming ?? 'all' } : {}), request: { ...request, n: 1 }, referenceFiles: [],
-        images: Array.from({ length: input.count }, () => ({ id: randomUUID(), generation: emptyStage(), quality: emptyStage(), files: [] })),
-        copyStage: emptyStage(), copyVersions: [], calls: [], errors: [], cancelled: false,
+        images: Array.from({ length: input.count }, () => ({ id: randomUUID(), generation: emptyStage(), quality: input.creative ? { status: 'skipped' as const, attempts: 0 } : emptyStage(), files: [] })),
+        copyStage: input.creative ? { status: 'skipped', attempts: 0 } : emptyStage(), copyVersions: [], calls: [], errors: [], cancelled: false,
         options: { autoCheck: input.autoCheck !== false, maxCalls: input.maxCalls ?? 24, maxStageAttempts: 3,
           timeoutMs: Math.max(1000, Math.min(300_000, input.timeoutMs ?? 90_000)), autoRevise: false },
       }
@@ -209,54 +221,57 @@ export class EtsyWorkflow {
       return structuredClone(product)
     })
   }
+  private applyFeltRules(product: EtsyProduct, item: ProductImage, request: GenerateRequest): GenerateRequest {
+    const plan = product.referencePlan?.plans.find(plan => plan.id === item.planId)
+    const design = product.finalDesigns?.find(design => design.id === (item.finalDesignId ?? item.identityDesignId))
+    const parent = product.images.find(image => image.id === item.parentImageId)
+    const stage = item.kind === 'view' ? 'multi-view' : item.parentImageId ? 'refinement' : 'generation'
+    const targetModel = this.deps.imageModel?.(request) ?? { model: request.upstream ?? request.model }
+    const photo = normalizePhotography(request.photography ?? item.visualRules?.photography ?? request.feltContext?.photography ?? parent?.visualRules?.photography ?? product.photography, { ...defaultPhotography(product.creationTask, stage !== 'generation'), ...(request.size !== 'auto' ? { aspect_ratio: request.size } : {}) })
+    const requirements = [product.facts.requirements, ...(product.designReferences ?? []).map(reference => reference.note), design?.notes].filter(Boolean).join('\n')
+    const description = [plan?.name, plan?.direction, plan?.changes.join(' '), plan?.prompt, design?.spec?.summary, design?.spec?.locks.join(' '), product.facts.name].filter(Boolean).join('\n')
+    // 旧项目的重试、精修同样改用当前材质规则，不再发送旧版长提示词。
+    const selectedMaterial = CURRENT_MATERIAL
+    const sourceProfile = (stage === 'refinement' || item.editInstruction ? parent?.visualRules?.profile : undefined) ?? design?.spec?.feltProfile ?? plan?.feltProfile ?? product.referencePlan?.feltProfile
+    let profile = selectedMaterial === 'needle_felt_v2_0' ? normalizeProfileV2(sourceProfile) : profileForEdit(sourceProfile, description, item.editInstruction ?? '')
+    const viewContext = stage === 'multi-view' ? request.feltContext?.multiView : undefined
+    const designPreservation = stage !== 'multi-view' && product.creativity === 'preserve'
+      ? { version: '1.1' as const, source: 'reference-image' as const, locks: [], referenceRoles: (product.designReferences ?? []).map((reference, index) => ({ image: index + (stage === 'refinement' ? 2 : 1), role: reference.role, note: reference.note })) }
+      : undefined
+    if (designPreservation) profile = normalizeProfileV2(undefined)
+    let visualContext = makeFeltContext({ designPreservation, basePrompt: designPreservation ? '' : request.feltContext?.basePrompt ?? request.prompt, stage, task: product.creationTask ?? 'redesign',
+      materialPreset: selectedMaterial,
+      profile,
+      description,
+      userRequirements: viewContext ? design?.notes : requirements, latestInstruction: item.editInstruction, multiReference: !!request.images?.length, version: product.visualRuleVersion ?? FELT_RULES_VERSION, photography: photo, multiView: viewContext })
+    // 主体参考原封保留，另附只有上下边界的构图图；参考已达上限时不删用户图片。
+    let applied = composeFeltPrompt(visualContext, targetModel.model, targetModel.subscription)
+    const target = stage !== 'multi-view' ? compositionTarget(applied.photography) : undefined
+    const referenceCount = (request.image ? 1 : 0) + (request.images?.length ?? 0)
+    const referenceLimit = /gemini-2\.5-flash-image/i.test(targetModel.model) ? 3 : 5
+    if (target && referenceCount > 0 && referenceCount < referenceLimit) {
+      const guide = createCompositionGuide(target, applied.photography.aspect_ratio)
+      if (guide) {
+        const guideUrl = `data:image/png;base64,${guide.toString('base64')}`
+        if (designPreservation && request.image) {
+          // 构图图先给画幅目标，原始商品图仍完整传入并单独标为造型来源。
+          visualContext = { ...visualContext, compositionGuide: { image: 1, version: '1.1', subjectImage: stage === 'refinement' ? 3 : 2, ...(stage === 'refinement' ? { currentImage: 2 } : {}) }, designPreservation: { ...designPreservation, referenceRoles: designPreservation.referenceRoles.map(role => ({ ...role, image: role.image + 1 })) } }
+          request = { ...request, image: guideUrl, images: [request.image, ...(request.images ?? [])] }
+        } else {
+          visualContext = { ...visualContext, compositionGuide: { image: referenceCount + 1, version: '1.1' } }
+          request = { ...request, images: [...(request.images ?? []), guideUrl] }
+        }
+        applied = composeFeltPrompt(visualContext, targetModel.model, targetModel.subscription)
+      }
+    }
+    item.visualRules = applied
+    return { ...request, prompt: applied.prompt, feltContext: visualContext, size: applied.photography.aspect_ratio }
+  }
   private async dispatchImage(product: EtsyProduct, item: ProductImage, request: GenerateRequest): Promise<void> {
     if (product.cancelled || item.generation.status !== 'queued') return
     let call: CallRecord | undefined, submitted = false
     try {
-      const plan = product.referencePlan?.plans.find(plan => plan.id === item.planId)
-      const design = product.finalDesigns?.find(design => design.id === (item.finalDesignId ?? item.identityDesignId))
-      const parent = product.images.find(image => image.id === item.parentImageId)
-      const stage = item.kind === 'view' ? 'multi-view' : item.parentImageId ? 'refinement' : 'generation'
-      const targetModel = this.deps.imageModel?.(request) ?? { model: request.upstream ?? request.model }
-      const photo = normalizePhotography(request.photography ?? item.visualRules?.photography ?? request.feltContext?.photography ?? parent?.visualRules?.photography ?? product.photography, { ...defaultPhotography(product.creationTask, stage !== 'generation'), ...(request.size !== 'auto' ? { aspect_ratio: request.size } : {}) })
-      const requirements = [product.facts.requirements, ...(product.designReferences ?? []).map(reference => reference.note), design?.notes].filter(Boolean).join('\n')
-      const description = [plan?.name, plan?.direction, plan?.changes.join(' '), plan?.prompt, design?.spec?.summary, design?.spec?.locks.join(' '), product.facts.name].filter(Boolean).join('\n')
-      // 旧项目的重试、精修同样改用当前材质规则，不再发送旧版长提示词。
-      const selectedMaterial = CURRENT_MATERIAL
-      const sourceProfile = (stage === 'refinement' || item.editInstruction ? parent?.visualRules?.profile : undefined) ?? design?.spec?.feltProfile ?? plan?.feltProfile ?? product.referencePlan?.feltProfile
-      let profile = selectedMaterial === 'needle_felt_v2_0' ? normalizeProfileV2(sourceProfile) : profileForEdit(sourceProfile, description, item.editInstruction ?? '')
-      const viewContext = stage === 'multi-view' ? request.feltContext?.multiView : undefined
-      const designPreservation = stage !== 'multi-view' && product.creativity === 'preserve'
-        ? { version: '1.1' as const, source: 'reference-image' as const, locks: [], referenceRoles: (product.designReferences ?? []).map((reference, index) => ({ image: index + (stage === 'refinement' ? 2 : 1), role: reference.role, note: reference.note })) }
-        : undefined
-      if (designPreservation) profile = normalizeProfileV2(undefined)
-      let visualContext = makeFeltContext({ designPreservation, basePrompt: designPreservation ? '' : request.feltContext?.basePrompt ?? request.prompt, stage, task: product.creationTask ?? 'redesign',
-        materialPreset: selectedMaterial,
-        profile,
-        description,
-        userRequirements: viewContext ? design?.notes : requirements, latestInstruction: item.editInstruction, multiReference: !!request.images?.length, version: product.visualRuleVersion ?? FELT_RULES_VERSION, photography: photo, multiView: viewContext })
-      // 主体参考原封保留，另附只有上下边界的构图图；参考已达上限时不删用户图片。
-      let applied = composeFeltPrompt(visualContext, targetModel.model, targetModel.subscription)
-      const target = stage !== 'multi-view' ? compositionTarget(applied.photography) : undefined
-      const referenceCount = (request.image ? 1 : 0) + (request.images?.length ?? 0)
-      const referenceLimit = /gemini-2\.5-flash-image/i.test(targetModel.model) ? 3 : 5
-      if (target && referenceCount > 0 && referenceCount < referenceLimit) {
-        const guide = createCompositionGuide(target, applied.photography.aspect_ratio)
-        if (guide) {
-          const guideUrl = `data:image/png;base64,${guide.toString('base64')}`
-          if (designPreservation && request.image) {
-            // 构图图先给画幅目标，原始商品图仍完整传入并单独标为造型来源。
-            visualContext = { ...visualContext, compositionGuide: { image: 1, version: '1.1', subjectImage: stage === 'refinement' ? 3 : 2, ...(stage === 'refinement' ? { currentImage: 2 } : {}) }, designPreservation: { ...designPreservation, referenceRoles: designPreservation.referenceRoles.map(role => ({ ...role, image: role.image + 1 })) } }
-            request = { ...request, image: guideUrl, images: [request.image, ...(request.images ?? [])] }
-          } else {
-            visualContext = { ...visualContext, compositionGuide: { image: referenceCount + 1, version: '1.1' } }
-            request = { ...request, images: [...(request.images ?? []), guideUrl] }
-          }
-          applied = composeFeltPrompt(visualContext, targetModel.model, targetModel.subscription)
-        }
-      }
-      item.visualRules = applied
-      request = { ...request, prompt: applied.prompt, feltContext: visualContext, size: applied.photography.aspect_ratio }
+      if (!product.creative) request = this.applyFeltRules(product, item, request)
       item.renderSettings = { model: request.model, upstream: request.upstream, channelId: request.channelId, size: request.size, quality: request.quality, detail: request.detail }
       if (item.generation.attempts >= product.options.maxStageAttempts) throw new Error('已达到这张图片的重试次数上限')
       call = await this.reserve(product, 'generation', item.id, request.model)
@@ -416,7 +431,10 @@ export class EtsyWorkflow {
           const outputs = task.result.images
           for (let index = 0; index < outputs.length; index++) {
             const outputItem: ProductImage = index === 0 ? item : { id: randomUUID(), taskId: task.id, planId: item.planId, version: (item.version ?? 1) + index, parentImageId: item.parentImageId, editInstruction: item.editInstruction, kind: item.kind, finalDesignId: item.finalDesignId, angle: item.angle, identityRevision: item.identityRevision, identityDesignId: item.identityDesignId, visualRules: item.visualRules, generation: { status: 'completed', attempts: 1 }, quality: emptyStage(), files: [] }
-            outputItem.files.push(await this.store.saveImage(product.id, outputs[index]))
+            // 宿主队列已经处理过。独立队列或旧任务缺少报告时在生成图归档处补一次。
+            const output = outputs[index].metadata ? outputs[index] : (await prepareGeneratedImage(outputs[index])).image
+            outputItem.files.push(await this.store.saveImage(product.id, output))
+            outputItem.metadata = output.metadata
             outputItem.generation.status = 'completed'; outputItem.generation.finishedAt = Date.now()
             if (product.copyMode === 'per-image') { outputItem.copyStage ??= product.copyTiming === 'selected' || item.kind === 'view' ? { status: 'skipped', attempts: 0 } : emptyStage(); outputItem.copyFactsRevision = product.factsRevision ?? 1 }
             if (index > 0) product.images.push(outputItem)

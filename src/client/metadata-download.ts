@@ -13,14 +13,16 @@ export function exportNotice(message: string, failed = false): void {
   notice.textContent = message; notice.style.borderColor = failed ? '#b91c1c' : '#b9c7d3'
   clearTimeout(noticeTimer)
   // 未清理／部分清理和错误保留至点击关闭或下一次导出，避免用户错过状态。
-  if (!failed && !/未清理|部分清理|未导出/.test(message)) noticeTimer = setTimeout(() => notice?.remove(), 12000)
+  const persistent = failed || /未清理|部分清理|未导出|来源凭证/.test(message)
+  notice.dataset.persistent = String(persistent)
+  if (!persistent) noticeTimer = setTimeout(() => notice?.remove(), 4500)
 }
 function saveBlob(blob: Blob, name: string): void {
   const url = URL.createObjectURL(blob), link = document.createElement('a')
   link.href = url; link.download = name; document.body.appendChild(link); link.click(); link.remove()
   setTimeout(() => URL.revokeObjectURL(url), 60000)
 }
-async function readResponse(response: Response, maxBytes: number): Promise<Uint8Array> {
+export async function readResponse(response: Response, maxBytes: number): Promise<Uint8Array> {
   if (!response.ok) {
     const text = await response.text(); let message = text
     try { const data = JSON.parse(text); message = data.message || data.error || text } catch {}
@@ -38,7 +40,7 @@ async function readResponse(response: Response, maxBytes: number): Promise<Uint8
 function statusMessage(reports: MetadataReport[]): string {
   const counts = { cleaned: 0, partial: 0, uncleaned: 0, unchanged: 0 }
   for (const report of reports) counts[report.status]++
-  const labels = { cleaned: '已清理', partial: '部分清理', uncleaned: '未清理', unchanged: '无需清理' }
+  const labels = { cleaned: '已清理', partial: '部分清理', uncleaned: '未清理', unchanged: '复检无需再清理' }
   return Object.entries(counts).filter(([, n]) => n).map(([status, n]) => `${labels[status as keyof typeof labels]} ${n} 张`).join('；')
 }
 export async function downloadImages(items: DownloadItem[]): Promise<void> {
@@ -67,7 +69,7 @@ export async function downloadImages(items: DownloadItem[]): Promise<void> {
     const failureDetails = failures.map(p => `${p.name}：${p.reason}`).join('\n')
     if (!exported.length) throw new Error(`全部 ${items.length} 张图片未导出。\n${failureDetails}`)
     const exceptions = exported.filter(p => ['partial', 'uncleaned'].includes(p.report.status))
-    exportNotice(`已下载 ${exported.length} 张${failures.length ? `，${failures.length} 张未导出` : ''} · ${statusMessage(exported.map(p => p.report))}${failures.length ? '\n未导出文件：\n' + failureDetails : ''}${exceptions.length ? '\n' + exceptions.slice(0, 4).map(p => `${p.name}：${p.report.reason}`).join('\n') : '\n保留作者、版权、色彩配置与方向。'}`)
+    exportNotice(`已下载 ${exported.length} 张${failures.length ? `，${failures.length} 张未导出` : ''} · ${statusMessage(exported.map(p => p.report))}${failures.length ? '\n未导出文件：\n' + failureDetails : ''}${exceptions.length ? '\n' + exceptions.slice(0, 4).map(p => `${p.name}：${p.report.reason}`).join('\n') : '\n已移除 AI 来源标识与 C2PA 凭证，保留作者、版权、色彩配置与方向。'}`)
   } catch (error) { exportNotice(`导出失败：${error instanceof Error ? error.message : String(error)}`, true); throw error }
 }
 export async function downloadImageBlob(blob: Blob, name: string): Promise<void> {
@@ -87,7 +89,9 @@ export async function downloadImageZip(url: string, name: string): Promise<void>
     const failures = JSON.parse(decodeURIComponent(response.headers.get('x-image-metadata-failures') || '%5B%5D')) as Array<{ file: string; reason: string }>
     if (!Array.isArray(failures) || !failures.every(f => typeof f.file === 'string' && typeof f.reason === 'string')) throw new Error('图片失败清单无效，未下载')
     saveBlob(new Blob([bytes], { type: 'application/zip' }), name)
-    exportNotice(`ZIP 已下载，包含 ${count} 张图片${summary.failed ? `，${summary.failed} 张未导出` : ''}。\n已清理 ${summary.cleaned} 张；部分清理 ${summary.partial} 张；未清理 ${summary.uncleaned} 张；无需清理 ${summary.unchanged} 张。${failures.length ? '\n未导出文件：\n' + failures.map(f => `${f.file}：${f.reason}`).join('\n') : ''}${summary.failed > failures.length ? `\n另有 ${summary.failed - failures.length} 张失败，详见包内报告。` : ''}\n逐张结果见 ZIP 内的图片元数据处理报告.json。`)
+    const labels = { cleaned: '已清理', partial: '部分清理', uncleaned: '未清理', unchanged: '无需再清理' }
+    const counts = Object.entries(labels).filter(([status]) => summary[status]).map(([status, label]) => `${label} ${summary[status]} 张`).join('，')
+    exportNotice(`ZIP 已下载，包含 ${count} 张图片${summary.failed ? `，${summary.failed} 张未导出` : ''}。\n导出复检结果为${counts}。${failures.length ? '\n未导出文件：\n' + failures.map(f => `${f.file}：${f.reason}`).join('\n') : ''}${summary.failed > failures.length ? `\n另有 ${summary.failed - failures.length} 张失败，详见包内报告。` : ''}\n生成与导出记录见 ZIP 内的图片元数据处理报告.json。`)
   } catch (error) { exportNotice(`导出失败：${error instanceof Error ? error.message : String(error)}`, true); throw error }
 }
 // 文件节点仍可下载文档；图片必须进入同一处理模块，不能因 MIME 缺失绕过。

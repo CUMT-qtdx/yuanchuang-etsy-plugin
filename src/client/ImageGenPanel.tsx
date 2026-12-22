@@ -2130,7 +2130,7 @@ export function ImageGenPanel(props: {
       <div className={css.studio}>
         {/* ------------------------------- left history + generation workspace */}
         <div ref={generationRef} className={css.generation} data-workspace={workspace} data-simple={simpleMode ? 'true' : undefined} onPaste={event => {
-          if (workspace !== 'normal' || tab !== 'edit') return
+          if (simpleMode || workspace !== 'normal' || tab !== 'edit') return
           const files = clipboardImageFiles(event.clipboardData)
           if (files.length > 0) { event.preventDefault(); event.stopPropagation(); editReferences.add(files) }
         }}>
@@ -2645,13 +2645,15 @@ export function ImageGenPanel(props: {
           {/* ------------------------------------------------------- canvas */}
           <section className={css.canvas} data-gallery={isGallery ? 'true' : undefined}>
           {simpleMode ? <ReferenceStudio channels={config?.channels} historyHost={sidebarHistoryHost} onModelsSaved={async choice => { setModelChannelId(choice.channelId); setModel(choice.model); await scope.load() }} request={() => {
-            const choice = resolveModelChoice(modeGroups, { channelId: modelChannelId, model }, defaultChannelId)
+            const preferredModel = model || (defaultModel !== undefined && modeModels.includes(defaultModel) ? defaultModel : '')
+            const choice = resolveModelChoice(modeGroups, { channelId: modelChannelId || defaultChannelId, model: preferredModel }, defaultChannelId)
             return { mode: 'edit', prompt: '', model: choice.model, channelId: choice.channelId, n: 1, size, quality, detail }
           }} onAdvanced={() => { setStudioMode('advanced'); setEtsyOpen(false) }} /> : null}
           {etsyOpen && (workspace === 'normal' || workspace === 'ecommerce') ? <EtsyWorkbench scope={scope} existingImages={workspace === 'ecommerce' ? ecommerceMergedItems.flatMap(item => item.images) : images} allowGenerate={workspace === 'normal'} onClose={() => setEtsyOpen(false)}
             request={() => {
               if (workspace === 'ecommerce' && ecommerceMergedItems[0]) return ecommerceMergedItems[0].source
-              const choice = resolveModelChoice(modeGroups, { channelId: modelChannelId, model }, defaultChannelId)
+              const preferredModel = model || (defaultModel !== undefined && modeModels.includes(defaultModel) ? defaultModel : '')
+              const choice = resolveModelChoice(modeGroups, { channelId: modelChannelId || defaultChannelId, model: preferredModel }, defaultChannelId)
               return { mode: tab === 'edit' ? 'edit' : 'text', prompt: prompt.trim(), model: choice.model, channelId: choice.channelId,
                 size, quality, detail, n: 1,
                 ...(tab === 'edit' && editReferences.images[0] ? { image: editReferences.images[0].dataUrl, images: editReferences.images.slice(1).map(item => item.dataUrl), refName: editReferences.images.map(item => item.name).join('、') } : {}) }

@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { ImagePlus } from 'lucide-react'
 import type { ReferenceRole } from '../etsy/types.ts'
 import { referenceRoles } from '../etsy/creation-flow.ts'
 import css from './reference-studio.module.css'
 
 export interface ReferenceDraft { src: string; name: string; role: ReferenceRole; note: string; bytes?: number }
-export function DesignReferences(props: { value: ReferenceDraft[]; onChange: (value: ReferenceDraft[]) => void; onError: (message: string) => void }): React.JSX.Element {
+export function DesignReferences(props: { active?: boolean; value: ReferenceDraft[]; onChange: (value: ReferenceDraft[]) => void; onError: (message: string) => void }): React.JSX.Element {
   const input = useRef<HTMLInputElement>(null), replacement = useRef<number>(), value = useRef(props.value), readingRef = useRef(false)
   const alive = useRef(true), operation = useRef(0), readers = useRef(new Set<FileReader>())
   useEffect(() => {
@@ -44,10 +45,22 @@ export function DesignReferences(props: { value: ReferenceDraft[]; onChange: (va
     } catch (error) { if (alive.current && token === operation.current) props.onError(error instanceof Error ? error.message : '图片读取失败，请重新选择') }
     finally { if (alive.current && token === operation.current) { readingRef.current = false; setReading(false) } }
   }
+  useEffect(() => {
+    if (props.active === false) return
+    const paste = (event: ClipboardEvent): void => {
+      if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('input,textarea,[contenteditable=true],[role=dialog]'))) return
+      const files = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith('image/'))
+      if (!files.length) return
+      event.preventDefault(); event.stopPropagation(); replacement.current = undefined
+      void load(files)
+    }
+    window.addEventListener('paste', paste, true)
+    return () => window.removeEventListener('paste', paste, true)
+  })
   return <div className={css.referenceBox} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); replacement.current = undefined; void load([...event.dataTransfer.files]) }}>
     <div className={css.sectionHeading}><strong>参考图片 <small>{props.value.length}/5</small></strong><button type="button" disabled={reading || props.value.length >= 5} onClick={() => { replacement.current = undefined; input.current?.click() }}>{reading ? '读取中…' : props.value.length ? '添加参考图' : '选择图片'}</button></div>
     <input ref={input} type="file" multiple accept="image/jpeg,image/png,image/webp" aria-label="参考图片" hidden onChange={event => { void load([...event.target.files ?? []]); event.target.value = '' }} />
-    {!props.value.length ? <div className={css.referenceEmpty}>拖入1～5张图片<br /><small>第一张是主体，辅助图可指定局部、材质、配色或其他角度</small></div> : <div className={css.referenceList}>{props.value.map((item, index) => <div className={css.referenceRow} key={index} data-reference-item={index}>
+    {!props.value.length ? <button className={css.referenceEmpty} type="button" disabled={reading} onClick={() => { replacement.current = undefined; input.current?.click() }}><ImagePlus size={28} strokeWidth={1.55} /><strong>拖入图片，或按 Ctrl + V 粘贴</strong><small>第一张是主体，还可添加局部、材质、配色或其他角度</small></button> : <div className={css.referenceList}>{props.value.map((item, index) => <div className={css.referenceRow} key={index} data-reference-item={index}>
       <button type="button" disabled={reading} className={css.referenceThumb} aria-label={`更换参考图 ${index + 1}`} onClick={() => { replacement.current = index; input.current?.click() }}><img src={item.src} alt={`参考图 ${index + 1}`} /></button>
       <div className={css.referenceFields}><div className={css.referenceTop}>{index === 0 ? <strong>主体参考</strong> : <select aria-label={`参考图 ${index + 1} 用途`} value={item.role} onChange={event => props.onChange(props.value.map((entry, i) => i === index ? { ...entry, role: event.target.value as ReferenceRole } : entry))}>{referenceRoles.map(role => <option key={role.value} value={role.value}>{role.label}</option>)}</select>}<button type="button" disabled={reading} aria-label={`移除参考图 ${index + 1}`} onClick={() => props.onChange(props.value.filter((_, i) => i !== index).map((entry, i) => ({ ...entry, role: i === 0 ? 'subject' : entry.role })))}>×</button></div><input aria-label={`参考图 ${index + 1} 说明`} maxLength={500} value={item.note} placeholder={index === 0 ? '要保留的特征（可选）' : '例如：只参考翅膀，不参考人物'} onChange={event => props.onChange(props.value.map((entry, i) => i === index ? { ...entry, note: event.target.value } : entry))} /></div>
     </div>)}</div>}

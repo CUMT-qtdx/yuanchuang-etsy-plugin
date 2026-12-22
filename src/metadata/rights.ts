@@ -14,7 +14,7 @@ const preserved = (uri: string, name: string): boolean => {
   if (uri === namespaces.exif) return ['ColorSpace', 'PixelXDimension', 'PixelYDimension', 'Gamma'].includes(name)
   if (uri === namespaces.photoshop) return ['AuthorsPosition', 'Credit', 'Source', 'Copyright'].includes(name)
   if (uri === namespaces.iptc) return ['CreatorContactInfo'].includes(name)
-  if (uri === namespaces.iptcExt) return ['CopyrightOwner', 'ImageCreator', 'Licensor', 'DigitalSourceType'].includes(name)
+  if (uri === namespaces.iptcExt) return ['CopyrightOwner', 'ImageCreator', 'Licensor'].includes(name)
   return false
 }
 type Node = { name: string; attrs: Array<[string, string]>; children: Array<Node | string>; ns: Record<string, string> }

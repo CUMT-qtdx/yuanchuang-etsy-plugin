@@ -8,7 +8,7 @@ import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
 import { fixture, input } from './etsy-fixture.mjs'
 import { mockDesignImage } from './mock-design-image.mjs'
-import { makeEtsyRoutes } from '../.etsy-test/host.js'
+import { makeEtsyRoutes, PLUGIN_VERSION } from '../.etsy-test/host.js'
 const { chromium } = createRequire('C:/Users/Administrator/.cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules/package.json')('playwright')
 const root = await mkdtemp(path.join(tmpdir(), 'reference-isolation-'))
 const evidence = process.env.ETSY_TEST_EVIDENCE || path.resolve('output/playwright/reference-isolation')
@@ -120,7 +120,7 @@ try {
   assert.equal(await referenceHash(), hash(b))
   scenarios.push('尚未进入LOADING时卸载，随后到达的旧回调被丢弃，新上传B正常')
   await page.screenshot({ path: path.join(evidence, 'reference-isolation-passed.png') })
-  const report = { passed: true, version: '2.0.10-etsy', scenarios, reads, unexpectedModelCalls: 0, paidModelCalls: 0, pageErrors: errors }
+  const report = { passed: true, version: PLUGIN_VERSION, scenarios, reads, unexpectedModelCalls: 0, paidModelCalls: 0, pageErrors: errors }
   await writeFile(path.join(evidence, 'reference-isolation-result.json'), JSON.stringify(report, null, 2)); console.log(JSON.stringify(report, null, 2))
 } finally {
   await browser.close(); await f.workflow.idle(); f.workflow.dispose(); await new Promise(resolve => server.close(resolve))

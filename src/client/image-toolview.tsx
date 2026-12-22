@@ -1,4 +1,5 @@
 import { ImageDownloadLink } from './ImageDownloadLink.tsx'
+import { copyImageUrl } from './image-clipboard.ts'
 /** Inline renderer for image-generation tool-result attachments. */
 
 import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment'
@@ -162,37 +163,6 @@ function useAttachmentImages(
   return { images, error }
 }
 
-/** Decode any accepted result format into PNG, which the clipboard accepts everywhere. */
-function toPngBlob(src: string): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    const source = new Image()
-    source.onerror = () => reject(new Error('Unable to decode image'))
-    source.onload = () => {
-      const canvas = document.createElement('canvas')
-      canvas.width = source.naturalWidth
-      canvas.height = source.naturalHeight
-      const context = canvas.getContext('2d')
-      if (context === null || canvas.width === 0 || canvas.height === 0) {
-        reject(new Error('Image conversion unavailable'))
-        return
-      }
-      context.drawImage(source, 0, 0)
-      canvas.toBlob(blob => blob === null ? reject(new Error('Image conversion failed')) : resolve(blob), 'image/png')
-    }
-    source.src = src
-  })
-}
-
-/** Copy a rendered result to the system clipboard (PNG-encoded). */
-async function copyImageSource(src: string): Promise<void> {
-  if (typeof ClipboardItem === 'undefined' || navigator.clipboard?.write === undefined) {
-    throw new Error('Image clipboard unavailable')
-  }
-  const blob = await (await fetch(src)).blob()
-  const png = blob.type.split(';')[0]?.trim().toLowerCase() === 'image/png' ? blob : await toPngBlob(src)
-  await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })])
-}
-
 /**
  * Full-screen result viewer.
  *
@@ -244,7 +214,7 @@ function ImageLightbox(props: {
     setCopying(true)
     setNotice(null)
     try {
-      await copyImageSource(image.src)
+      await copyImageUrl(image.src)
       setNotice('copied')
     } catch {
       setNotice('failed')

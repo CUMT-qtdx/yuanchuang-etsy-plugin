@@ -1,3 +1,5 @@
+import { copyImageUrl } from './image-clipboard.ts'
+import { exportNotice } from './metadata-download.ts'
 import { ImageDownloadLink } from './ImageDownloadLink.tsx'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -65,6 +67,7 @@ export function CreationImageViewer(props: { images: CreationPreviewImage[]; ind
       <footer className={css.footer}>
         <span className={css.dimensions}>{natural.width ? `${natural.width} × ${natural.height}` : ''}</span>
         <div className={css.zoom} role="group" aria-label="图片缩放"><button type="button" aria-label="缩小图片" disabled={!natural.width || failed} onClick={() => resize(0.8)}>−</button><button type="button" disabled={!natural.width || failed} onClick={() => setZoom(null)} title="恢复适应窗口">适应窗口</button><span data-creation-zoom="">{Math.round(scale * 100)}%</span><button type="button" aria-label="放大图片" disabled={!natural.width || failed || scale >= 4} onClick={() => resize(1.25)}>＋</button></div>
+        <button type="button" onClick={() => { void copyImageUrl(image.src).then(() => exportNotice('图片已复制')).catch(error => exportNotice(error instanceof Error ? error.message : '复制图片失败，请下载原图。', true)) }} disabled={!natural.width || failed}>复制图片</button>
         <ImageDownloadLink className={css.download} href={image.src} download={image.downloadName} data-creation-download="">下载这张原图</ImageDownloadLink>
       </footer>
     </div>

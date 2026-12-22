@@ -14,6 +14,7 @@ import { generateImage, imageGenerationBudgetMs, ImageGenError, type UpstreamCon
 import { detectImageMime } from './image-format.ts'
 import { vendorOf, type SubscriptionManager, type SubscriptionReferenceImage } from './subscription/manager.ts'
 import { appendHistory } from './history-store.ts'
+import { prepareGeneratedImage } from './metadata/generated.ts'
 import { GenerationTaskQueue } from './task-queue.ts'
 import { composeFeltPrompt } from './etsy/felt/composer.ts'
 import type { ChannelConfig, GeneratedImage, GenerateRequest, GenerateResult, HistoryEntry, HistoryEntryInput, SubscriptionProvider } from './protocol.ts'
@@ -65,7 +66,11 @@ export class ImageGenerationRuntime {
     const generated = channel.auth === 'subscription' && channel.subscription !== undefined
       ? { images: await this.generateSubscription(channel.subscription, request, signal) }
       : await generateImage({ apiUrl: channel.apiUrl, apiKey: channel.apiKey, apiUrlFull: channel.apiUrlFull, protocol: channel.protocol, channelName: channel.name, ...channel.watermark === false ? { watermark: false } : {} } satisfies UpstreamConfig, request, { signal })
-    const result: GenerateResult = { ...generated, ...(visualRules ? { visualRules } : {}) }
+    // 所有创作入口在返回预览、保存历史与发送会话附件前共用同一份结果。
+    // 逐张运行，避免多张 4K 图的中间字节副本同时常驻。
+    const images: GeneratedImage[] = []
+    for (const image of generated.images) images.push((await prepareGeneratedImage(image)).image)
+    const result: GenerateResult = { ...generated, images, ...(visualRules ? { visualRules } : {}) }
     try {
       const history = await this.history.append({
         id: randomUUID(),

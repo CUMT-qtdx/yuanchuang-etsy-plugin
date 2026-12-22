@@ -5,7 +5,7 @@ import { cat, encoder, jpegSegment, pngChunk, riffChunk, view } from '../src/met
 
 export const root = new URL('./fixtures/metadata/', import.meta.url)
 export const source = name => fs.readFile(new URL(name, root))
-export const xmp = encoder.encode('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:d="http://purl.org/dc/elements/1.1/" xmlns:e="http://ns.adobe.com/exif/1.0/" xmlns:t="http://ns.adobe.com/tiff/1.0/" e:GPSLatitude="PRIVATE_GPS" t:Orientation="6"><d:creator><rdf:Seq><rdf:li>Test Creator</rdf:li></rdf:Seq></d:creator><d:rights><rdf:Alt><rdf:li xml:lang="x-default">Copyright Test Owner</rdf:li></rdf:Alt></d:rights><e:UserComment>PRIVATE_PROMPT</e:UserComment></rdf:Description></rdf:RDF></x:xmpmeta>')
+export const xmp = encoder.encode('<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:d="http://purl.org/dc/elements/1.1/" xmlns:e="http://ns.adobe.com/exif/1.0/" xmlns:t="http://ns.adobe.com/tiff/1.0/" xmlns:iptcExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" e:GPSLatitude="PRIVATE_GPS" t:Orientation="6" iptcExt:DigitalSourceType="http://cv.iptc.org/newscodes/digitalsourcetype/trainedAlgorithmicMedia" iptcExt:CopyrightOwner="Test Rights Owner"><d:creator><rdf:Seq><rdf:li>Test Creator</rdf:li></rdf:Seq></d:creator><d:rights><rdf:Alt><rdf:li xml:lang="x-default">Copyright Test Owner</rdf:li></rdf:Alt></d:rights><e:UserComment>PRIVATE_PROMPT</e:UserComment></rdf:Description></rdf:RDF></x:xmpmeta>')
 export function exif(le = true) {
   const fields = [[0x10f, 2, encoder.encode('PRIVATE_CAMERA\0')], [0x112, 3, new Uint8Array(le ? [6, 0] : [0, 6])], [0x13b, 2, encoder.encode('Test Artist\0')], [0x8298, 2, encoder.encode('Copyright Test Owner\0')], [0x8825, 4, new Uint8Array(4)], [0x8769, 4, new Uint8Array(4)]]
   const header = 8 + 2 + fields.length * 12 + 4, gps = header + fields.reduce((n, f) => n + (f[2].length > 4 ? f[2].length : 0), 0), sub = gps + 18
@@ -49,4 +49,14 @@ export function c2paPng(bytes, allowPrivate = true) {
   const hashed = cat(bytes.subarray(0, 33), ...(allowPrivate ? [] : [privateChunk]), bytes.subarray(33))
   manifest = make(createHash('sha256').update(hashed).digest(), manifest.length)
   return cat(bytes.subarray(0, 33), privateChunk, manifest, bytes.subarray(33))
+}
+export function c2paJpeg(bytes) {
+  // APP11 分片：JP + 实例号 + 序号 + JUMBF 盒，足以验证整段移除。
+  const payload = cat(encoder.encode('JP'), new Uint8Array([0, 1, 0, 0, 0, 0, 0, 1]), box('jumb', box('jumd', cat(new Uint8Array(16), new Uint8Array([2]), encoder.encode('c2pa\0')))))
+  return cat(bytes.subarray(0, 2), jpegSegment(0xeb, payload), bytes.subarray(2))
+}
+export function c2paWebp(bytes) {
+  const out = cat(bytes, riffChunk('C2PA', encoder.encode('c2pa-manifest')))
+  view(out).setUint32(4, out.length - 8, true)
+  return out
 }

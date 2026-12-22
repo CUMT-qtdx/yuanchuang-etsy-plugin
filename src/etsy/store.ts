@@ -5,6 +5,7 @@ import { detectImageMime } from '../image-format.ts'
 import { MAX_PRODUCT_IMAGE_BYTES } from '../image-limits.ts'
 import type { GeneratedImage } from '../protocol.ts'
 import { imageDataRoot } from '../image-storage-path.ts'
+import { prepareDisplayImage } from '../metadata/generated.ts'
 import type { CreationGroup, EtsyProduct } from './types.ts'
 
 export class EtsyStore {
@@ -101,6 +102,10 @@ export class EtsyStore {
   async dataUrl(id: string, file: string): Promise<string> {
     const image = await this.readImage(id, file)
     return `data:${image.mime};base64,${image.data.toString('base64')}`
+  }
+  /** 旧档案仅在预览时处理内存副本。历史原件、参考输入和二次创作所用的源图不重写。 */
+  async displayImage(id: string, file: string, archived?: GeneratedImage['metadata']): Promise<{ data: Buffer; mime: string; metadataStatus: string }> {
+    return prepareDisplayImage(await this.readImage(id, file), archived)
   }
   async export(id: string, product: EtsyProduct): Promise<{ product: EtsyProduct; files: Array<{ name: string; mime: string; base64: string }>; failures: Array<{ name: string; message: string }> }> {
     const names = [...new Set([...product.referenceFiles, ...product.images.flatMap(image => image.files), ...(product.finalDesigns ?? []).flatMap(design => [...design.materialReference?.samples.map(sample => sample.file) ?? [], ...design.directionGuides?.map(guide => guide.file) ?? []])])]

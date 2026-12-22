@@ -1,0 +1,153 @@
+.studio {
+  --h-paper:var(--dsw-alias-bg-layer-1,#fff);
+  --h-ink:var(--dsw-alias-label-primary,#253b34);
+  --h-muted:var(--dsw-alias-label-secondary,#697972);
+  --h-line:color-mix(in srgb,var(--h-ink) 14%,var(--h-paper));
+  --h-subtle:color-mix(in srgb,#779981 7%,var(--h-paper));
+  --h-solid:#216557;
+  --h-accent:color-mix(in srgb,#268371 70%,var(--h-ink));
+  --h-picked:color-mix(in srgb,#52937b 12%,var(--h-paper));
+  --h-padding:clamp(13px,1.45cqi,20px);
+  width:100%;min-width:0;max-width:1490px;margin:0 auto;box-sizing:border-box;
+  container:hoop / inline-size;color:var(--h-ink);font:13px/1.5 "Microsoft YaHei UI","Microsoft YaHei",system-ui,sans-serif;text-align:left;
+}
+.studio *, .studio *::before, .studio *::after {box-sizing:border-box}
+.studio [hidden]{display:none!important}
+.studio button,.studio select,.studio textarea,.studio input:not([type=range]){
+  min-width:0;min-height:0;max-width:100%;margin:0;line-height:inherit;font:inherit;color:inherit;border:1px solid var(--h-line);
+  border-radius:8px;background:var(--h-paper);box-shadow:none;
+}
+.studio button,.studio select{cursor:pointer}
+.studio button{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 10px;transition:background-color .15s,border-color .15s}
+.studio button:hover:not(:disabled){border-color:var(--h-accent);background:var(--h-subtle)}
+.studio button:disabled,.studio select:disabled{opacity:.52;cursor:default}
+.studio :is(button,select,input,textarea):focus-visible{outline:2px solid #429985;outline-offset:2px}
+.studio :is(input:not([type=range]),select,textarea){width:100%;padding:7px 9px}
+.studio :is(input,textarea)::placeholder{color:var(--h-muted);opacity:.83}
+.studio textarea{display:block;resize:vertical;min-height:54px;padding:9px 11px;margin:9px 0 12px}
+.studio small{font-size:12px;font-weight:400;color:var(--h-muted)}
+.studio :is(h3,p){margin:0}
+.studio fieldset{margin:0;padding:0;min-width:0;border:0}
+.studio fieldset.form{border:1px solid var(--h-line)}
+.studio svg{flex-shrink:0;display:block}
+
+.layout{display:grid;grid-template-columns:minmax(375px,.96fr) minmax(0,1.04fr);align-items:start;gap:clamp(12px,1.5cqi,20px)}
+.form,.stage,.reviseCard,.generateDock{min-width:0;border:1px solid var(--h-line);border-radius:15px;background:var(--h-paper);box-shadow:0 2px 6px #2a3d3105}
+.section,.stage,.reviseCard,.generateDock{padding:var(--h-padding)}
+.section+.section{border-top:1px solid var(--h-line)}
+.heading,.heading h3,.label,.resultBar,.resultBtns,.stageActions,.metaLine{display:flex;align-items:center;gap:8px;min-width:0}
+.heading,.label,.metaLine{justify-content:space-between}
+.heading{margin-bottom:12px}
+.heading h3{font-size:15px;font-weight:650;white-space:nowrap}
+.heading h3 svg{color:var(--h-accent)}
+.studio .textButton{padding:3px 4px;border:0;background:none;font-size:12px;color:var(--h-muted);white-space:nowrap}
+.studio .textButton:hover:not(:disabled){background:none;color:var(--h-accent)}
+.pair,.tiles,.detailRow{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.slot{position:relative;min-width:0}
+.studio .upload{display:flex;min-height:80px;width:100%;height:100%;padding:9px 6px;gap:10px;background:var(--h-subtle);border:1px dashed color-mix(in srgb,var(--h-accent) 39%,var(--h-line));border-radius:10px}
+.upload>svg{color:var(--h-accent)}
+.upload img{border-radius:6px;max-width:46%;height:60px;object-fit:contain}
+.upload>span{min-width:0;text-align:left}
+.upload strong,.upload small{display:block;overflow-wrap:anywhere}
+.upload strong small{display:inline}
+.upload small{font-size:11px;margin-top:3px}
+.slot[data-drag=true] .upload,.slot .upload:hover:not(:disabled){background:var(--h-picked);border-color:var(--h-accent)}
+.studio .remove{position:absolute;top:4px;right:4px;width:21px;height:21px;padding:0;background:#243e36cc;color:white;border-radius:50%;border:0}
+.studio .remove:hover:not(:disabled){background:#973d34}
+.note,.hint{display:block;margin-top:7px}
+.choice{display:flex;align-items:stretch;min-width:0;padding:3px;gap:3px;background:var(--h-subtle);border-radius:9px}
+.choice button{flex:1;padding:6px 4px;white-space:nowrap;color:var(--h-muted);background:transparent;border:1px solid transparent;border-radius:6px}
+.choice button[aria-pressed=true],.choice button[aria-pressed=true]:hover:not(:disabled){
+  border-color:var(--h-line);box-shadow:0 1px 3px #243d3210;background:var(--h-paper);color:var(--h-accent);font-weight:600
+}
+.choice i{width:14px;height:14px;border:1.6px solid currentColor;border-radius:50%}
+.choice i[data-shape=oval]{width:11px;height:15px}
+.label{margin:14px 0 7px}
+.heading+.label,.detailBlock .label{margin-top:0}
+.label span{font-size:12px;color:var(--h-accent)}
+.detailBlock{margin-bottom:12px}
+.detailBlock .label span{color:var(--h-muted)}
+.detailRow label{display:grid;gap:6px;min-width:0;font-weight:600}
+.detailRow :is(input,select){font-size:12px;font-weight:400;height:36px;padding:5px 9px}
+.tiles{grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.studio .tile{min-width:0;position:relative;padding:3px;flex-direction:column;align-items:stretch;gap:0;overflow:hidden;border-radius:9px;font-size:12px}
+.studio .tile[aria-pressed=true]{border-color:var(--h-accent);box-shadow:0 0 0 1px var(--h-accent) inset;background:var(--h-picked);color:var(--h-accent);font-weight:600}
+.weave,.ribbon,.scene{display:block;width:100%;height:clamp(29px,3.1cqi,46px);border-radius:6px;overflow:hidden}
+.ribbon{height:clamp(38px,4.2cqi,54px);background:linear-gradient(130deg,#a6afa0,#637465)}
+.tileName{display:flex;align-items:center;justify-content:center;gap:5px;min-height:23px;padding-top:2px;white-space:nowrap}
+.tileName b{font-size:10px;font-weight:650;opacity:.8;font-variant-numeric:tabular-nums}
+.tick{position:absolute;top:6px;right:6px;display:grid;place-items:center;width:17px;height:17px;border:1px solid #fff9;border-radius:50%;background:var(--h-solid);color:#fff;box-shadow:0 1px 3px #242c2833}
+.scene{height:29px}
+.studio [data-scene=wood]{
+  background:linear-gradient(125deg,#ffe7bf50,transparent 69%,#9652251f),
+    repeating-linear-gradient(3deg,transparent 0 15px,#7c481319 17px,transparent 19px 29px,#fff0cd32 31px 32px,transparent 34px 60px),
+    repeating-linear-gradient(2deg,#c9976a23 0 1px,#d7a57022 2px 5px,#8a4d2619 6px 7px,transparent 8px 16px),#d5ac83;
+}
+.studio [data-scene=panel]{background:linear-gradient(125deg,#ffffff65,#533b2120),repeating-linear-gradient(90deg,#e6e4df 0 7%,#ccc9c2 7.3%,#f7f6f2 7.9%,#e6e4df 8.2% 15%)}
+.studio [data-scene=linen]{background:repeating-linear-gradient(82deg,#9782620a 0 1px,transparent 1px 3px),repeating-linear-gradient(5deg,#6a5e4a0a 0 1px,transparent 1px 3px),linear-gradient(125deg,#f1ece0,#d2cbba 16%,#fbf8f1 26%,#ede7da 49%,#dbd5ca 64%,#fdfbf3 82%,#d9d1c0)}
+.studio [data-scene=hand]{background:linear-gradient(114deg,#fff4e1ba 5%,transparent 28%),linear-gradient(65deg,#c5b7a6 8%,#d0bfaa 25%,#efdccc 84%,#fff4da)}
+.studio .scene[data-scene=hand]{background:radial-gradient(ellipse 32% 104% at 28% 129%,#d5926f 38%,#f1c7ab 75%,transparent 79%),linear-gradient(125deg,#ae9986,#f9ead1)}
+
+/* 右侧重构：纯净模板/结果主舞台 + 精修栏 + 羊毛毡同款数量滑块生成栏 */
+.side{min-width:0;position:sticky;top:12px;display:grid;gap:12px}
+.stage .heading{gap:6px}
+.stageTabs{display:flex;align-items:center;gap:16px}
+.stageTabs button{padding:1px 0 5px;border:0;border-bottom:2px solid transparent;border-radius:0;background:none;color:var(--h-muted);font-size:14px;white-space:nowrap}
+.stageTabs button[aria-pressed=true]{border-color:var(--h-accent);color:var(--h-accent);font-weight:650}
+.stageTabs button:disabled{opacity:.55}
+.stageActions{gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.studio .chipButton{padding:3px 8px;font-size:12px;border-radius:999px;background:var(--h-subtle);color:var(--h-ink)}
+.studio .chipButton[aria-pressed=true]{background:var(--h-solid);color:#fff;border-color:var(--h-solid)}
+.stage .sample,.studio .result{display:grid;place-items:center;position:relative;width:100%;height:clamp(310px,min(46vh,46cqi),520px);border-radius:11px;border:0;overflow:hidden}
+.stage .sample svg{max-width:100%;max-height:100%;min-width:0;min-height:0}
+.studio .result{padding:0;cursor:zoom-in;background:var(--h-subtle)}
+.studio .result img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain}
+.compareBadge{position:absolute;top:10px;left:10px;padding:3px 9px;border-radius:999px;background:#1e342ecc;color:#fff;font-size:11px;font-weight:600;pointer-events:none}
+.pills{display:flex;flex-wrap:wrap;justify-content:center;gap:6px;margin-top:11px}
+.pills span{padding:3px 9px;border-radius:999px;background:var(--h-subtle);border:1px solid var(--h-line);font-size:12px;color:var(--h-muted)}
+.resultFooter{margin-top:11px;display:grid;gap:8px}
+.resultBar{justify-content:space-between;flex-wrap:wrap}
+.thumbs{display:flex;gap:6px;min-width:0;overflow-x:auto}
+.studio .thumbs button{width:46px;height:46px;padding:2px;flex-shrink:0;border-radius:8px;overflow:hidden}
+.studio .thumbs button[aria-pressed=true]{border-color:var(--h-accent);box-shadow:0 0 0 1px var(--h-accent)}
+.thumbs img{width:100%;height:100%;object-fit:cover;border-radius:5px}
+.resultBtns{gap:6px;margin-left:auto;flex-wrap:wrap}
+.studio .ghostBtn{height:32px;padding:0 10px;font-size:12px;background:var(--h-subtle)}
+.studio .download{height:32px;padding:0 12px;font-size:12px;background:var(--h-solid);border-color:var(--h-solid);color:#fff;font-weight:600}
+.studio .download:hover:not(:disabled){background:#184f44;border-color:#184f44;color:#fff}
+.metaLine{flex-wrap:wrap;padding-top:2px}
+
+/* 搬自羊毛毡的局部精修栏 */
+.reviseCard .heading{margin-bottom:8px}
+.quickChips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:9px}
+.studio .quickChips button{padding:3px 9px;font-size:11.5px;border-radius:999px;background:var(--h-subtle);color:var(--h-muted);border-color:transparent}
+.studio .quickChips button:hover:not(:disabled){background:var(--h-picked);color:var(--h-accent);border-color:var(--h-accent)}
+.reviseRow{display:flex;gap:8px;align-items:stretch}
+.reviseRow input{flex:1;height:36px;font-size:12.5px}
+.studio .reviseBtn{height:36px;padding:0 14px;font-size:12.5px;font-weight:600;white-space:nowrap;background:var(--h-picked);color:var(--h-accent);border-color:color-mix(in srgb,var(--h-accent) 45%,var(--h-line))}
+.studio .reviseBtn:hover:not(:disabled){background:var(--h-solid);color:#fff;border-color:var(--h-solid)}
+
+/* 搬自羊毛毡的数量滑块生成栏 */
+.generateDock{display:grid;gap:10px}
+.countSlider{display:grid;gap:6px;font-size:13px;font-weight:600}
+.countSlider>span:first-child{display:flex;align-items:center;justify-content:space-between}
+.countSlider strong{color:var(--h-accent);font-size:14px;font-variant-numeric:tabular-nums}
+.countSlider input[type=range]{width:100%;margin:0;accent-color:var(--h-solid);cursor:pointer}
+.sliderTicks{display:flex;justify-content:space-between;margin-top:-2px}
+.studio .primary{width:100%;height:43px;border:0;border-radius:10px;background:var(--h-solid);color:#fff;font-size:14px;font-weight:650;box-shadow:0 3px 9px #184e4320}
+.studio .primary:hover:not(:disabled){background:#184f44}
+.generateDock .hint{text-align:center;margin-top:0}
+.alert{padding:9px 11px;border-radius:9px;background:color-mix(in srgb,#b74832 8%,var(--h-paper));border:1px solid color-mix(in srgb,#b74832 30%,var(--h-paper));color:color-mix(in srgb,#b5432e 82%,var(--h-ink));font-size:12px;overflow-wrap:anywhere}
+.spin{animation:hoopSpin .9s linear infinite}
+@keyframes hoopSpin{to{transform:rotate(360deg)}}
+@container hoop (max-width:855px){
+  .layout{grid-template-columns:minmax(0,1fr)}
+  .side{position:static}
+}
+@container hoop (max-width:475px){
+  .tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .pair,.detailRow{grid-template-columns:minmax(0,1fr)}
+  .reviseRow{flex-direction:column}
+  .stage .sample,.studio .result{height:clamp(250px,78cqi,360px)}
+}
+@media (prefers-reduced-motion:reduce){.spin{animation:none}}

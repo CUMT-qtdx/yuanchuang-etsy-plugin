@@ -8,7 +8,9 @@
 export const IMAGEGEN_SETTINGS_NAMESPACE = 'dsh-imagegen'
 
 /** Published package version shared by the host updater and the client UI. */
-export const PLUGIN_VERSION = '2.1.8-etsy'
+export const PLUGIN_VERSION = '2.1.9-etsy'
+// 在正式版后加修订号用于本地试装，后续正式包会自动隐藏测试标记。
+export const LOCAL_STUDIO_PREVIEW = /-etsy\.\d+$/.test(PLUGIN_VERSION)
 
 /** Same-origin route family (loopback-only, mirroring the dsh-ssh fence). */
 export const SETTINGS_API = {
@@ -1052,6 +1054,8 @@ export interface ProductSetDraft {
 
 /** A client → host generate request (what the panel collects). */
 export interface GenerateRequest extends EcommerceTaskMeta {
+  /** 贴纸排版只在临时下载出错时重新获取同一份结果，绝不重新提交生成。 */
+  retryStickerDownload?: boolean
   /** 可选材质实验版；缺省继续使用已发布的 v1.0。 */
   materialPreset?: import('./etsy/felt/types.ts').MaterialPreset
   /** Etsy 服务端生成的规则上下文，不包含凭证；在图片渠道解析后按实际模型重组。 */
@@ -1113,6 +1117,8 @@ export interface GenerateRequest extends EcommerceTaskMeta {
 /** One generated image, normalized host-side to base64 so the browser never
  *  has to fetch the upstream (no CORS, no key exposure). */
 export interface GeneratedImage {
+  /** 图片在当前工作台归档前的元数据检查结果。旧记录没有此字段。 */
+  metadata?: import('./metadata/generated.ts').GenerationMetadata
   /** Raw base64 payload (no data: prefix). */
   b64: string
   /** MIME type of the payload, e.g. image/png. */
@@ -1268,6 +1274,8 @@ export interface UpdateProgress {
 
 /** One history image reference as the browser consumes it (a served URL). */
 export interface HistoryImageRef {
+  /** 旧版历史无此字段，预览时按需检查。 */
+  metadata?: GeneratedImage['metadata']
   /** Same-origin URL: `${HISTORY_API.image}/<file>`. */
   url: string
   /** MIME type, e.g. image/png. */

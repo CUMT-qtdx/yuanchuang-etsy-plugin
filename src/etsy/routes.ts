@@ -1,8 +1,9 @@
+import { creativeStart } from './creative.ts'
 import { creativityMode } from './design-strategy.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
 import type { GenerateRequest } from '../protocol.ts'
-import { PLUGIN_VERSION } from '../protocol.ts'
+import { LOCAL_STUDIO_PREVIEW, PLUGIN_VERSION } from '../protocol.ts'
 import { ETSY_API, type ProductFacts, type ProductStart, type StudioModelControls, type ReferenceInput, type ViewAngle } from './types.ts'
 import type { EtsyWorkflow } from './workflow.ts'
 import { exportProduct } from './export.ts'
@@ -65,11 +66,16 @@ export function makeEtsyRoutes(deps: {
     },
   })
   return [
-    action('studio-info', async () => ({ name: '元创 Etsy Studio 2', version: PLUGIN_VERSION, materialPolicy: 'needle_felt_v2_0' })),
+    action('studio-info', async () => ({ name: '元创 Etsy Studio 2', version: PLUGIN_VERSION, materialPolicy: 'needle_felt_v2_0', studios: ['felt', 'hoop', 'reorder'], localPreview: LOCAL_STUDIO_PREVIEW })),
     action('models', async () => deps.hostStatus?.() ?? { available: false, message: '当前宿主未提供默认模型桥接' }),
     action('model-choices', async () => { if (!deps.modelControls) throw new Error('当前宿主未提供模型选择设置'); return deps.modelControls.read() }),
     action('save-model-choices', async body => { if (!deps.modelControls) throw new Error('当前宿主未提供模型选择设置'); return deps.modelControls.save(body) }),
-    action('list', async () => workflow.list()),
+    action('list', async () => workflow.list('products')),
+    action('creative-start', async body => workflow.start(creativeStart(body, deps.normalize))),
+    action('creative-list', async body => {
+      if (body.kind !== 'hoop' && body.kind !== 'reorder') throw new Error('请选择工作台')
+      return workflow.list(body.kind)
+    }),
     action('get', async body => workflow.get(String(body.id))),
     action('delete', async body => workflow.remove(String(body.id))),
     action('rename', async body => workflow.rename(String(body.id), typeof body.name === 'string' ? body.name : '')),
@@ -207,7 +213,9 @@ export function makeEtsyRoutes(deps: {
         if (!guard(req, res, 'GET')) return
         try {
           const url = new URL(req.url ?? '', 'http://127.0.0.1')
-          const image = await workflow.store.readImage(url.searchParams.get('id') ?? '', url.searchParams.get('file') ?? '')
+          const id = url.searchParams.get('id') ?? '', file = url.searchParams.get('file') ?? ''
+          const image = await workflow.previewImage(id, file)
+          res.setHeader('x-image-metadata-status', image.metadataStatus)
           res.setHeader('content-type', image.mime); res.setHeader('x-content-type-options', 'nosniff'); res.setHeader('cache-control', 'private, max-age=86400'); res.end(image.data)
         } catch { res.writeHead(404); res.end('图片不存在') }
       },

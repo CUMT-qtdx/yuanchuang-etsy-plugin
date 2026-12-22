@@ -78,6 +78,7 @@ export interface EtsyCopy {
   fieldIssues?: Array<{ field: string; message: string }>
 }
 export interface ProductImage {
+  metadata?: import('../metadata/generated.ts').GenerationMetadata
   id: string
   visualRules?: FeltApplication
   renderSettings?: Pick<GenerateRequest, 'model' | 'channelId' | 'upstream' | 'quality' | 'detail' | 'size'>
@@ -123,6 +124,7 @@ export interface CallRecord {
   cost: null
 }
 export interface EtsyProduct {
+  creative?: import('./creative.ts').CreativeJob
   schema: 1
   source?: 'generated' | 'existing-image' | 'reference'
   copyMode?: 'per-image'
@@ -170,6 +172,7 @@ export interface EtsyProduct {
   errors: string[]
 }
 export interface ProductStart {
+  creative?: import('./creative.ts').CreativeJob
   photography?: PhotographySettings
   requestKey: string
   facts: ProductFacts

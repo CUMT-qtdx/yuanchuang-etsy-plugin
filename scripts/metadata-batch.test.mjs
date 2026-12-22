@@ -1,4 +1,4 @@
-// 使用真实图片存储和 ZIP 导出，覆盖读取失败、处理失败及 C2PA 保留的混合批次。
+// 使用真实图片存储和 ZIP 导出，覆盖读取失败、处理失败及 C2PA 凭证移除的混合批次。
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs/promises'
@@ -47,16 +47,18 @@ test('ZIP 全部失败时抛出明确原因，不返回空包', async t => {
     assert.match(error.message, /missing.png：原图文件不存在/); assert.match(error.message, /broken.png/); return true
   })
 })
-test('C2PA 未清理与部分清理均正常打包，其他失败单独记录', async t => {
+test('C2PA 凭证图清理后正常打包，其他失败单独记录', async t => {
   const { store, product, add } = await setup(t)
-  const unchanged = c2paPng(await source('base.png'), false), partial = c2paPng(await source('base.png'), true)
-  await add('missing.png'); await add('signed.png', unchanged); await add('partial.png', partial)
+  const signed = c2paPng(await source('base.png'), false), variant = c2paPng(await source('base.png'), true)
+  await add('missing.png'); await add('signed.png', signed); await add('variant.png', variant)
   const { report, read } = unpack(await exportProduct(product, store))
   assert.deepEqual(report.summary, { total: 3, exported: 2, failed: 1 })
-  assert.equal(report.images.find(r => r.file === 'signed.png').status, 'uncleaned')
-  assert.equal(report.images.find(r => r.file === 'partial.png').status, 'partial')
-  assert.deepEqual(new Uint8Array(read('images/signed.png')), unchanged)
-  assert.deepEqual(new Uint8Array(read('images/partial.png')), (await cleanImageMetadata(partial)).data)
+  for (const [name, original] of [['signed.png', signed], ['variant.png', variant]]) {
+    assert.equal(report.images.find(r => r.file === name).status, 'cleaned')
+    const bytes = new Uint8Array(read('images/' + name))
+    assert.deepEqual(bytes, (await cleanImageMetadata(original)).data)
+    assert.doesNotMatch(Buffer.from(bytes).toString('latin1'), /caBX|PRIVATE_SIGNED_PROMPT/)
+  }
 })
 test('没有图片的商品不生成空 ZIP', async t => {
   const { store, product } = await setup(t)

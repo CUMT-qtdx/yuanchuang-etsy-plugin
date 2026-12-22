@@ -1,0 +1,82 @@
+import { detectImageMime } from '../image-format.ts'
+import type { GenerateRequest } from '../protocol.ts'
+import { hoopPrompt, hoopRevisePrompt, hoopTitle, normalizeHoopSettings, type HoopSettings } from './hoop/options.ts'
+import { isCover, layoutLabels, type ReorderOptions } from './reorder/layout.ts'
+import { reorderOptions, reorderPrompt } from './reorder/prompt.ts'
+import type { ProductStart } from './types.ts'
+
+export type CreativeJob =
+  | { kind: 'hoop'; settings: HoopSettings; hasSubject: boolean; hasCraft: boolean }
+  | { kind: 'reorder'; layout?: ReorderOptions }
+
+const ratios = ['1:1', '3:4', '4:3', '4:5', '5:4', '2:3', '3:2', '16:9', '9:16', '21:9']
+
+function reference(value: unknown): string | undefined {
+  if (value == null || value === '') return
+  if (typeof value !== 'string') throw new Error('请选择一张图片')
+  const match = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(value)
+  if (!match) throw new Error('仅支持 JPG、PNG 或 WebP 参考图')
+  if (Buffer.byteLength(match[2], 'base64') > 10 * 1024 * 1024) throw new Error('每张参考图不能超过 10 MiB')
+  if (detectImageMime(Buffer.from(match[2].slice(0, 24), 'base64')) !== match[1]) throw new Error('图片内容与文件格式不一致')
+  return value
+}
+
+/** 仅从共享设置读取渠道、模型和画质。提示词、图片用途、张数和调用上限由工作台决定。 */
+export function creativeStart(body: Record<string, unknown>, normalize: (request: GenerateRequest) =>
+  { ok: true; request: GenerateRequest } | { ok: false; message: string }): ProductStart {
+  if (body.kind !== 'hoop' && body.kind !== 'reorder') throw new Error('请选择绣绷或图片排序')
+  const key = String(body.requestKey ?? '')
+  if (!/^[a-zA-Z0-9-]{8,72}$/.test(key)) throw new Error('无效请求标识')
+  const subject = reference(body.subject), craft = reference(body.craft)
+  const raw = body.generation as Partial<GenerateRequest> | undefined
+  if (typeof raw?.model !== 'string' || !raw.model.trim()) throw new Error('请先在顶部选择生图模型')
+  const quality = raw.quality ?? 'auto'
+  if (!['auto', '1k', '2k', '4k'].includes(quality)) throw new Error('请选择合适的分辨率')
+  let job: CreativeJob, prompt: string, name: string, size: string, count = 1
+  if (body.kind === 'hoop') {
+    const settings = normalizeHoopSettings(body.settings)
+    const reviseInstruction = typeof body.reviseInstruction === 'string' ? body.reviseInstruction.trim() : ''
+    if (reviseInstruction) {
+      if (!subject) throw new Error('请先选择一张已生成的绣绷成品再修改')
+      job = { kind: 'hoop', settings: { ...settings, count: 1 }, hasSubject: true, hasCraft: false }
+      prompt = hoopRevisePrompt(settings, reviseInstruction)
+      name = hoopTitle(settings) + ' · 精修'
+      size = '1:1'
+      count = 1
+    } else {
+      const requested = (body.settings as Partial<HoopSettings> | undefined)?.count
+      if (requested !== undefined && requested !== settings.count) throw new Error('绣绷每次可生成 1 至 4 张')
+      job = { kind: 'hoop', settings, hasSubject: !!subject, hasCraft: !!craft }
+      prompt = hoopPrompt(settings, !!craft, !!subject)
+      name = hoopTitle(settings)
+      size = settings.ratio
+      count = settings.count
+    }
+  } else {
+    if (!subject || craft) throw new Error('图片排序只接受一张原始合图')
+    if (typeof body.ratio !== 'string' || !ratios.includes(body.ratio)) throw new Error('合图画幅无效')
+    const layout = reorderOptions(body.layout)
+    const batch = body.batchCount === undefined ? 1 : Number(body.batchCount)
+    if (!Number.isInteger(batch) || batch < 1 || batch > 4) throw new Error('AI 贴纸排版每次可生成 1 至 4 张')
+    job = { kind: 'reorder', layout }
+    prompt = reorderPrompt(layout)
+    name = (isCover(layout.layout) ? '贴纸主图' : '贴纸内容图') + ' · ' + layoutLabels[layout.layout]
+    size = isCover(layout.layout) ? '1:1' : body.ratio
+    count = batch
+  }
+  const image = subject ?? craft
+  const normalized = normalize({
+    mode: image ? 'edit' : 'text', model: raw.model, channelId: raw.channelId, quality,
+    detail: raw.detail === 'high' || raw.detail === 'standard' ? raw.detail : '',
+    prompt, size, n: 1, ...(image ? { image } : {}), ...(subject && craft ? { images: [craft] } : {}),
+  })
+  if (!normalized.ok) throw new Error(normalized.message)
+  if (raw.channelId && normalized.request.channelId !== raw.channelId) throw new Error('所选渠道已变更，请刷新模型列表后再提交')
+  return {
+    creative: job, requestKey: job.kind + '-' + key,
+    generation: job.kind === 'reorder' ? { ...normalized.request, retryStickerDownload: true } : normalized.request,
+    count, maxCalls: count, autoCheck: false,
+    facts: { name, type: 'unspecified', requirements: job.kind === 'hoop' ? job.settings.notes : '',
+      materials: '', dimensions: '', packaging: '', processing: '', delivery: '', personalization: '', confirmed: false },
+  }
+}

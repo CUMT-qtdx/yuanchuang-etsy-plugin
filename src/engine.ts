@@ -529,6 +529,26 @@ async function normalizeItem(
   }
 }
 
+// 贴纸图较大。只重读原链接，避免模型已出图后因下载中断而重复计费。
+async function downloadStickerResult(item: Record<string, unknown>, upstream: UpstreamConfig, signal?: AbortSignal) {
+  if (typeof item.url !== 'string' || item.url.startsWith('data:')) return normalizeItem(item, upstream, signal)
+  const deadline = Date.now() + GEMINI_NATIVE_IMAGE_FETCH_TIMEOUT_MS
+  for (let attempt = 0; attempt < 3; attempt++) {
+    signal?.throwIfAborted()
+    const remaining = deadline - Date.now()
+    if (remaining < 1) break
+    try {
+      return await normalizeItem(item, upstream, signal, Math.min(remaining, [35000, 40000, 45000][attempt]))
+    } catch (error) {
+      if (signal?.aborted) throw error
+      const status = Number(/HTTP (\d{3})/.exec(error instanceof Error ? error.message : '')?.[1])
+      if (status && status !== 408 && status !== 429 && status < 500) break
+      if (attempt < 2 && Date.now() + 1200 < deadline) await waitForPoll(500 * (attempt + 1), signal)
+    }
+  }
+  throw new ImageGenError('模型已返回图片链接，但原链接下载失败。任务可能已计费，未重新提交生图。', 'sticker-download-failed')
+}
+
 /** Expand a provider image item whose URL may be a string or an array. */
 function imageItemsOf(value: unknown): Array<Record<string, unknown>> {
   if (typeof value === 'string' && value.trim() !== '') return [{ url: value.trim() }]
@@ -1405,7 +1425,9 @@ async function generateGeminiNative(upstream: UpstreamConfig, baseUrl: string, r
     throw failure
   } finally { budget.dispose() }
   // 图片链接保留完整签名；下载沿用既有同源鉴权保护，第三方地址不携带 Key。
-  return { images: await Promise.all(records.map(item => normalizeItem(item, upstream, signal, GEMINI_NATIVE_IMAGE_FETCH_TIMEOUT_MS))) }
+  return { images: await Promise.all(records.map(item => request.retryStickerDownload
+    ? downloadStickerResult(item, upstream, signal)
+    : normalizeItem(item, upstream, signal, GEMINI_NATIVE_IMAGE_FETCH_TIMEOUT_MS))) }
 }
 
 /** Resolve the exact Chat Completions endpoint for a channel. */

@@ -12,6 +12,8 @@ test('安装包名兼容历史格式、纯数字旧版和统一 Etsy 后缀', ()
 test('按每组十版递进并统一 Etsy 后缀，第十版后为下一组第一版', () => {
   assert.equal(nextReleaseVersion('2.0.0-etsy.9'), '2.0.10-etsy')
   assert.equal(nextReleaseVersion('2.0.10-etsy'), '2.1.1-etsy')
+  assert.equal(nextReleaseVersion('2.1.8-etsy.1'), '2.1.9-etsy')
+  assert.equal(nextReleaseVersion('2.1.10-etsy.2'), '2.2.1-etsy')
   for (let minor = 1; minor <= 5; minor++) for (let patch = 1; patch <= 10; patch++) {
     const expected = patch === 10 ? `2.${minor + 1}.1-etsy` : `2.${minor}.${patch + 1}-etsy`
     assert.equal(nextReleaseVersion(`2.${minor}.${patch}`), expected)

@@ -26,12 +26,15 @@ assert.ok(saved.images.every(image => image.files.length))
 assert.ok(saved.images.some(image => image.copyStage.status === 'running'))
 const original = await f.workflow.store.readImage(product.id, saved.images[0].files[0])
 const routes = makeEtsyRoutes({ workflow: f.workflow, guard: () => true, parse: body => body, normalize: request => ({ ok: true, request }) })
-let mutations = 0
+const mutations = []
 const errors = []
 const server = createServer(async (req, res) => {
   try {
     const pathname = new URL(req.url, 'http://127.0.0.1').pathname
-    if (req.method === 'POST' && !['list', 'get', 'model-choices'].some(name => pathname.endsWith('/' + name))) mutations++
+    // 宿主用 POST 读取分组和更新状态。把非只读请求逐条留证，避免把后台轮询误报成选图。
+    const readOnly = ['list', 'groups', 'get', 'model-choices'].map(name => '/api/dsh-imagegen/etsy/' + name)
+    readOnly.push('/api/dsh-imagegen/update/check', '/api/dsh-imagegen/update/status')
+    if (req.method === 'POST' && !readOnly.includes(pathname)) mutations.push(pathname)
     if (pathname.endsWith('/model-choices')) { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ ok: true, value: { writable: false, imageGroups: [], image: { channelId: 'mock', model: 'mock-image' }, analysis: { provider: 'mock', model: 'mock' }, analysisLabel: '预览测试', defaultAnalysisLabel: '预览测试', analysisModels: [], warnings: [] } })); return }
     if (failImage && pathname.endsWith('/image')) { res.writeHead(404, { 'cache-control': 'no-store' }); res.end('测试图片不可读'); return }
     const route = routes.find(route => route.kind === 'exact' && route.path === pathname)
@@ -110,7 +113,7 @@ try {
   await dialog.getByRole('button', { name: '关闭图片预览', exact: true }).click()
   assert.equal((await f.workflow.get(product.id)).selectedImageId, selected)
   assert.deepEqual(f.counts, before)
-  assert.equal(mutations, 0, '预览和下载只读图片，不切换共享选择也不调用模型')
+  assert.deepEqual(mutations, [], '预览和下载只读图片，不切换共享选择也不调用模型')
   releaseCopy(); await f.workflow.idle()
   await page.reload(); await card.getByRole('button', { name: '查看大图', exact: true }).click(); await dialog.waitFor()
   await page.waitForFunction(() => document.querySelector('[data-creation-full-image]')?.naturalWidth > 0)

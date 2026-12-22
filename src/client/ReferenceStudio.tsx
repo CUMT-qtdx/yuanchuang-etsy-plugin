@@ -2,7 +2,7 @@ import { downloadImageZip } from './metadata-download.ts'
 import { ImageDownloadLink } from './ImageDownloadLink.tsx'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { PLUGIN_VERSION, type ChannelConfig, type GenerateRequest } from '../protocol.ts'
+import type { ChannelConfig, GenerateRequest } from '../protocol.ts'
 import { ETSY_API, type CreationGroup, type EtsyCopy, type EtsyProduct, type ProductFacts, type ProductImage, type ProductType, type CreationTask, type CreativityMode, type QualityReport } from '../etsy/types.ts'
 import { etsyCall, EtsyRouteError } from './etsy-api.ts'
 import { readLocalNames, writeLocalName, clearLocalName, withLocalName } from './creation-names.ts'
@@ -25,12 +25,19 @@ import type { ModelPickerValue } from './ModelPicker.tsx'
 import { imageCopyStage, productStages } from '../etsy/selected-copy.ts'
 import { listingUsesEnglish } from '../etsy/copy-style.ts'
 import css from './reference-studio.module.css'
-import { AppUpdateButton } from './AppUpdateButton.tsx'
+import { Shapes, Smile, Palette, Shirt, Sparkles, Scissors, Layers, Heart } from 'lucide-react'
+import { StudioNavigation, StudioShelf } from './StudioNavigation.tsx'
+import { HoopStudio } from './HoopStudio.tsx'
+import { ReorderStudio } from './ReorderStudio.tsx'
+import { studioAsset, useCreativeStudio, type Workroom } from './creative-studio.ts'
+import { metadataHint, metadataLabel } from '../metadata/status.ts'
+import shell from './studio-navigation.module.css'
 
 const blank: ProductFacts = { name: '', type: 'unspecified', requirements: '', materials: '', dimensions: '', packaging: '', processing: '', delivery: '', personalization: '', confirmed: false, authenticityConfirmed: false }
+const directionIcons = [Shirt, Smile, Sparkles, Layers, Palette, Scissors, Shapes, Heart]
 const newProjectKey = '__new__'
 const stageText: Record<string, string> = { queued: '等待中', running: '生成中', completed: '已完成', failed: '未成功', unknown: '需核对', cancelled: '已取消', skipped: '未执行' }
-const asset = (product: EtsyProduct, file: string): string => `${ETSY_API}/image?id=${encodeURIComponent(product.id)}&file=${encodeURIComponent(file)}`
+const asset = (product: EtsyProduct, file: string): string => studioAsset(product.id, file)
 async function asDataUrl(blob: Blob): Promise<string> { return new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result)); reader.onerror = () => reject(new Error('图片读取失败')); reader.readAsDataURL(blob) }) }
 function PreservationReport({ report }: { report: QualityReport }): React.JSX.Element | null {
   if (!report.designPreservation) return null
@@ -65,8 +72,26 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const [editing, setEditing] = useState(false), [actionBusy, setActionBusy] = useState(false)
   const [imagePreview, setImagePreview] = useState<{ images: CreationPreviewImage[]; index: number }>()
   const [modelSaving, setModelSaving] = useState(false)
+  const [room, setRoom] = useState<Workroom>(() => {
+    try { const saved = localStorage.getItem('etsy-studio-room'); if (saved === 'hoop' || saved === 'reorder') return saved } catch {}
+    return 'felt'
+  })
+  const [openRecord, setOpenRecord] = useState<{ id: string }>()
+  const [visited, setVisited] = useState(() => new Set<Workroom>([room]))
+  const switchTo = (next: Workroom): void => {
+    if (next === room) return
+    document.querySelector('[data-export-notice][data-persistent="false"]')?.remove()
+    setVisited(before => new Set(before).add(next)); setRoom(next); setImagePreview(undefined)
+    try { localStorage.setItem('etsy-studio-room', next) } catch {}
+  }
+  const shared = { ...currentRequest, quality: resolution }
+  const hoop = useCreativeStudio('hoop', room === 'hoop', shared, modelSaving, resolutionIssue)
+  const reorder = useCreativeStudio('reorder', room === 'reorder', shared, modelSaving, resolutionIssue)
+  const studio = room === 'hoop' ? hoop : reorder
   const currentId = useRef(''), lock = useRef(false), requestKey = useRef(''), restoreRecent = useRef(true)
   const deletedProjects = useRef(new Set<string>()), namesSynced = useRef(false)
+  const feltActive = useRef(true)
+  feltActive.current = room === 'felt' || products.some(item => productStages(item).some(stage => ['queued', 'running'].includes(stage.status)))
   const storedProduct = products.find(product => product.id === id)
   const accept = (value: EtsyProduct): void => { const merged = withLocalName(value); setProducts(previous => [merged, ...previous.filter(product => product.id !== merged.id)]) }
   const editor = useCopyEditor(storedProduct, accept)
@@ -96,7 +121,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
       if (stored === newProjectKey) setFacts({ ...blank })
     } catch { /* 使用宿主项目列表恢复。 */ }
     const refresh = async (): Promise<void> => {
-      if (refreshing) return
+      if (refreshing || (!firstRefresh && !feltActive.current)) return
       refreshing = true
       try {
         const localNames = readLocalNames()
@@ -286,21 +311,46 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     : product.copyStage.status === 'skipped' ? chosen ? '当前图片尚未准备文案，可点击下方按钮准备。' : '本次未启动文案，请先处理图片或分析阶段的问题。'
     : product.copyStage.status === 'running' ? '正在为当前图片准备文案，请稍候…' : '当前图片的文案正在等待准备，准备好后会自动出现。'
   const history = <CreationHistory products={products} groups={groups} selectedId={id} disabled={busy} notice={nameNotice} onSelect={selectProject} onDelete={deleteProject} onRename={renameProject} onCreateGroup={createGroup} onRenameGroup={renameGroup} onDeleteGroup={deleteGroup} onMoveGroup={moveProjectGroup} />
-  return <div className={css.studio} data-reference-studio="" data-current-project={id || 'new'}>
+  const sidebar = room === 'felt' ? history : <StudioShelf key={room} kind={room} items={studio.history}
+    onOpen={id => setOpenRecord({ id })} change={async (action, id) => {
+      await studio.change(action, id)
+      if (room === 'hoop' && action === 'delete') setOpenRecord({ id: '' })
+    }} />
+  return <div className={shell.shell} data-reference-studio="" data-studio-room={room} data-current-project={id || 'new'}>
     {imagePreview ? <CreationImageViewer images={imagePreview.images} index={imagePreview.index} onIndex={index => setImagePreview(current => current ? { ...current, index } : undefined)} onClose={() => setImagePreview(undefined)} /> : null}
-    <header className={css.header}><div className={css.brand}><strong>元创 Etsy Studio</strong><small data-studio-version="">{PLUGIN_VERSION}</small></div><div className={css.actions}><AppUpdateButton /><button type="button" onClick={props.onAdvanced}>高级工具</button></div></header>
-    {props.historyHost ? createPortal(history, props.historyHost) : null}
+    <StudioNavigation selected={room} onSelect={switchTo} advanced={props.onAdvanced} running={{
+      felt: !!activeTask, hoop: hoop.history.some(item => item.pending), reorder: reorder.history.some(item => item.pending),
+    }} />
+    {props.historyHost ? createPortal(sidebar, props.historyHost) : null}
+    <div className={css.studio + ' ' + css.sharedControls}>
+      <StudioModelPanel
+        request={props.request}
+        syncKey={`${currentRequest.channelId ?? ''}\u0000${currentRequest.model}\u0000${(props.channels ?? []).map(c => `${c.id}:${c.models.map(m => m.alias).join(',')}`).join('|')}`}
+        onSaved={props.onModelsSaved}
+        onSaving={setModelSaving}
+      />
+      {room !== 'felt' && <label className={css.sharedResolution}>{room === 'reorder' ? 'AI 分辨率' : '分辨率'}
+        <select aria-label="工作台分辨率" value={resolution} onChange={event => setResolution(referenceResolution(event.target.value))}>
+          {referenceResolutions.map(value => <option key={value} value={value} disabled={only1K && value !== '1k'}>{value.toUpperCase()}</option>)}
+        </select></label>}
+    </div>
+    <div className={css.studio + ' ' + css.feltFrame} hidden={room !== 'felt'}>
     <div className={css.workspace}>
-    {!props.historyHost ? <aside className={css.historyFallback}>{history}</aside> : null}
+    {!props.historyHost && room === 'felt' ? <aside className={css.historyFallback}>{history}</aside> : null}
     <div className={css.scroll}>
-      <StudioModelPanel request={props.request} onSaved={props.onModelsSaved} onSaving={setModelSaving} />
       <section className={css.workbench} aria-label="参考图与创作设置">
         <div className={css.stage}>
-        <DesignReferences key={`${id}:${referenceSession}`} value={references} onChange={value => { setReferenceDraft(value); requestKey.current = '' }} onError={setError} />
+        <DesignReferences active={room === 'felt' && !imagePreview} key={`${id}:${referenceSession}`} value={references} onChange={value => { setReferenceDraft(value); requestKey.current = '' }} onError={setError} />
       {error ? <p className={css.error} role="alert">{error}</p> : null}
       {product?.planning ? <div className={css.progress} role="status"><span>{product.planning.status === 'completed' ? `✓ 已完成参考图分析与${product.referencePlan?.plans.length ?? count}方案规划` : product.planning.status === 'running' || product.planning.status === 'queued' ? `${product.planning.attempts > 1 ? '方案不完整，正在重新分析并规划' : '正在理解参考图并规划'}${product.images.filter(image => image.kind !== 'view').length}个方向…` : `参考图分析${stageText[product.planning.status]}`}</span>{product.planning.error ? <span className={css.error}>{product.planning.error}</span> : null}<span>{product.images.filter(image => image.generation.status === 'completed').length} 张图片已保存 · {copiesReady} 份图文已就绪</span>{activeTask ? <button type="button" onClick={() => { void action('cancel') }}>停止未完成任务</button> : null}</div> : null}
-        <section><div className={css.sectionHeading}><h3>{product ? `设计探索（${product.images.filter(image => image.kind !== 'view' && image.files.length).length}）${product.round ? ` · 第${product.round}轮` : ''}` : `${count}个设计方案`}</h3><small>选中设计后可继续精修或确定主设计</small></div><div className={css.grid}>
+        <section><div className={css.sectionHeading}><h3>{product ? `设计探索（${product.images.filter(image => image.kind !== 'view' && image.files.length).length}）${product.round ? ` · 第${product.round}轮` : ''}` : `${count}个设计方案`}</h3><small>{product ? '选中设计后可继续精修或确定主设计' : '上传后根据主体细节规划'}</small></div><div className={product ? css.grid : css.directions}>
           {cards.map(({ plan, image, index }) => {
+            if (!product) {
+              const Icon = directionIcons[index % directionIcons.length]
+              return <article key={plan.id} data-design-plan={plan.id} className={css.direction}>
+                <Icon size={23} strokeWidth={1.6} aria-hidden="true" /><h4>{plan.name}</h4><small>{String(index + 1).padStart(2, '0')}</small>
+              </article>
+            }
             const pending = image?.generation.status === 'running'
             const selected = !!image && chosen?.id === image.id
             const copyState = product && image ? imageCopyStage(product, image) : undefined
@@ -311,12 +361,13 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
               {image && ['failed', 'cancelled', 'unknown'].includes(image.generation.status) ? <button type="button" disabled={actionBusy} onClick={() => { void retryImage(image) }}>{image.generation.status === 'unknown' ? '确认后重新生成' : '重试这张图'}</button> : null}
               {image?.files[0] && product ? <div className={css.imageActions}><button type="button" onClick={() => openImage(image.id)}>查看大图</button><ImageDownloadLink href={asset(product, image.files[0])} download={previewEntries.find(entry => entry.id === `${image.id}:${image.files[0]}`)?.downloadName}>下载原图</ImageDownloadLink></div> : null}
               {plan.direction || image?.editInstruction ? <details className={css.report}><summary>{image?.parentImageId ? '查看修改说明' : '查看设计说明'}</summary><p>{image?.editInstruction || plan.direction}</p>{!image?.parentImageId && plan.changes.length ? <small>{plan.changes.join(' · ')}</small> : null}</details> : null}
+              {image?.metadata && <small className={css.metadata} title={metadataHint(image.metadata)} data-metadata-status={image.metadata.status}>{metadataLabel(image.metadata)}</small>}
               {image?.report ? <details className={css.report}><summary>检查建议</summary>{oldQuality ? <small>资料已更新，以下检查对应旧资料。</small> : null}<p>{image.report.summary}</p><PreservationReport report={image.report} />{image.report.issues.map((issue, i) => <div key={i}><strong>{issue.problem}</strong><p>{issue.suggestion}</p></div>)}{image.report.uncertainties.map((text, i) => <small key={i}>{text}</small>)}</details> : image?.quality.error ? <details className={css.report}><summary>检查暂未完成</summary><p>{image.quality.error}</p></details> : null}
               </div>
             </article>
           })}
-        </div><section className={css.modify}><div><h3>继续修改当前方案</h3><small>{chosen ? '只需说清楚想改什么，原图和每轮版本都会保留。' : '先选择一张生成成功的设计。'}</small></div><div className={css.editRow}><input aria-label="修改要求" value={instruction} onChange={event => setInstruction(event.target.value)} placeholder="例如：把围巾换成蓝色，或将场景改为圣诞节温馨氛围" /><button type="button" disabled={!chosen || modelSaving || actionBusy || !instruction.trim() || !!product?.pendingSelection} onClick={() => { const submitted = instruction; void action('revise', { instruction: submitted, imageId: chosen?.id, generation: generationRequest() }).then(success => { if (success) setInstruction(current => current === submitted ? '' : current) }) }}>修改这张图</button></div></section>{product && chosen?.files.length ? <FinalDesignPanel key={`${product.id}:${chosen.id}`} product={product} chosen={chosen} busy={actionBusy || modelSaving || editor.dirty} request={generationRequest} action={action} preview={openImage} /> : null}</section>
-        <aside className={css.copyPanel} data-reference-copy=""><div className={css.sectionHeading}><h3>{readyCopy ? '当前商品文案' : '标题与文案'}</h3><small>{updatingCopy ? '正在为当前选择更新…' : staleCopy ? '当前方案文案待更新' : saveState}</small></div><p className={css.caption}>文案跟随选中的设计。商品资料未确认时保持草稿。</p><div className={css.tabs} role="tablist" aria-label="商品文字内容">{(['titles', 'description', 'tags'] as const).map(key => <button key={key} type="button" role="tab" aria-selected={tab === key} data-active={tab === key ? 'true' : undefined} onClick={() => setTab(key)}>{key === 'titles' ? '标题' : key === 'description' ? '商品文案' : '标签'}</button>)}</div>
+        </div><section className={css.modify} hidden={!product}><div><h3>继续修改当前方案</h3><small>{chosen ? '只需说清楚想改什么，原图和每轮版本都会保留。' : '先选择一张生成成功的设计。'}</small></div><div className={css.editRow}><input aria-label="修改要求" value={instruction} onChange={event => setInstruction(event.target.value)} placeholder="例如：把围巾换成蓝色，或将场景改为圣诞节温馨氛围" /><button type="button" disabled={!chosen || modelSaving || actionBusy || !instruction.trim() || !!product?.pendingSelection} onClick={() => { const submitted = instruction; void action('revise', { instruction: submitted, imageId: chosen?.id, generation: generationRequest() }).then(success => { if (success) setInstruction(current => current === submitted ? '' : current) }) }}>修改这张图</button></div></section>{product && chosen?.files.length ? <FinalDesignPanel key={`${product.id}:${chosen.id}`} product={product} chosen={chosen} busy={actionBusy || modelSaving || editor.dirty} request={generationRequest} action={action} preview={openImage} /> : null}</section>
+        <aside className={css.copyPanel} data-reference-copy="" hidden={!product}><div className={css.sectionHeading}><h3>{readyCopy ? '当前商品文案' : '标题与文案'}</h3><small>{updatingCopy ? '正在为当前选择更新…' : staleCopy ? '当前方案文案待更新' : saveState}</small></div><p className={css.caption}>文案跟随选中的设计。商品资料未确认时保持草稿。</p><div className={css.tabs} role="tablist" aria-label="商品文字内容">{(['titles', 'description', 'tags'] as const).map(key => <button key={key} type="button" role="tab" aria-selected={tab === key} data-active={tab === key ? 'true' : undefined} onClick={() => setTab(key)}>{key === 'titles' ? '标题' : key === 'description' ? '商品文案' : '标签'}</button>)}</div>
           {copyError ? <p className={css.error}>{copyError}</p> : null}{copy?.fieldIssues?.length ? <p className={css.caption} data-copy-field-issues="">{copy.fieldIssues.filter(issue => issue.field.startsWith(tab === 'titles' ? 'title' : tab === 'tags' ? 'tags' : 'description')).map(issue => issue.message).join('；')}</p> : null}
           {!copy ? <div className={css.copyEmpty} data-copy-state={product?.copyStage.status ?? 'empty'}>{copyEmpty}</div> : <div className={updatingCopy || staleCopy ? css.updating : ''}>
             {tab === 'titles' ? <div>{copy.titles.map((title, index) => <div className={css.title} key={index}><label><span><input type="radio" name="reference-title" checked={copy.selectedTitle === index} disabled={!!updatingCopy || !title.title.trim()} onChange={() => changeCopy({ selectedTitle: index })} />英文标题 {index + 1} · {[...title.title].length}/140</span>{editing ? <AutoSizeTextarea aria-label={`英文标题 ${index + 1}`} className={css.titleEditor} minRows={2} value={title.title} disabled={!!updatingCopy} onChange={event => changeCopy({ titles: copy.titles.map((item, i) => i === index ? { ...item, title: event.target.value, titleZh: '' } : item) })} /> : <strong data-title-index={index}>{title.title || '此标题待补齐，可编辑填写'}</strong>}</label><div className={css.translation}><span>中文译名</span>{editing ? <AutoSizeTextarea aria-label={`中文译名 ${index + 1}`} minRows={2} value={title.titleZh ?? ''} disabled={!!updatingCopy} onChange={event => changeCopy({ titles: copy.titles.map((item, i) => i === index ? { ...item, titleZh: event.target.value } : item) })} /> : <p data-title-translation={index}>{title.titleZh || '中文译名待补齐'}</p>}</div><small>{title.explanationZh}</small></div>)}</div> : null}
@@ -344,5 +395,14 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
       </section>
     </div>
     </div>
+    </div>
+    {visited.has('hoop') && <div className={shell.aux} hidden={room !== 'hoop'}>
+      {(hoop.warning || resolutionIssue) && <p role="status">{hoop.warning || resolutionIssue}</p>}
+      <HoopStudio {...hoop} openRecord={openRecord} />
+    </div>}
+    {visited.has('reorder') && <div className={shell.aux} hidden={room !== 'reorder'}>
+      {(reorder.warning || resolutionIssue) && <p role="status">{reorder.warning || resolutionIssue}</p>}
+      <ReorderStudio {...reorder} openRecord={openRecord} />
+    </div>}
   </div>
 }

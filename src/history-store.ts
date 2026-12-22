@@ -13,6 +13,7 @@ import path from 'node:path'
 import { HISTORY_MAX, type GenerateMode, type HistoryEntry, type HistoryEntryInput } from './protocol.ts'
 import { notifyImageSaved } from './storage-sync.ts'
 import { imageDataRoot } from './image-storage-path.ts'
+import { prepareDisplayImage, prepareGeneratedImage, type GenerationMetadata } from './metadata/generated.ts'
 
 function historyDir(): string { return imageDataRoot() }
 function indexPath(): string { return path.join(historyDir(), 'index.json') }
@@ -30,6 +31,7 @@ function mutateHistory<T>(operation: () => Promise<T>): Promise<T> {
 
 /** One image's on-disk record (file name + mime, never base64). */
 interface StoredImage {
+  metadata?: GenerationMetadata
   file: string
   mime: string
   revisedPrompt?: string
@@ -162,8 +164,9 @@ function toWire(entry: StoredEntry): HistoryEntry {
     detail: entry.detail,
     n: entry.n,
     images: entry.images.map(image => ({
-      url: `/api/dsh-imagegen/history/image/${image.file}`,
+      url: `/api/dsh-imagegen/history/image/${image.file}${image.metadata ? '' : '?preview=2'}`,
       mime: image.mime,
+      ...image.metadata ? { metadata: image.metadata } : {},
       ...image.revisedPrompt === undefined ? {} : { revisedPrompt: image.revisedPrompt },
     })),
     ...entry.refName === undefined ? {} : { refName: entry.refName },
@@ -194,13 +197,16 @@ export async function appendHistory(input: HistoryEntryInput): Promise<HistoryEn
     const storedImages: StoredImage[] = []
     try {
       for (let index = 0; index < input.images.length; index++) {
-        const image = input.images[index]!
+        // 运行时生成结果已经处理。旧版客户端直接提交历史的入口也要先清理。
+        const source = input.images[index]!
+        const image = source.metadata ? source : (await prepareGeneratedImage(source)).image
         const file = `${prefix}-${index}.${extensionOf(image.mime)}`
         await fs.writeFile(path.join(imagesDir(), file), Buffer.from(image.b64, 'base64'))
         notifyImageSaved('history', path.join(imagesDir(), file))
         storedImages.push({
           file,
           mime: image.mime,
+          ...image.metadata ? { metadata: image.metadata } : {},
           ...image.revisedPrompt === undefined ? {} : { revisedPrompt: image.revisedPrompt },
         })
       }
@@ -293,7 +299,7 @@ export async function readHistoryImage(file: string): Promise<{ data: Buffer; mi
   if (!/^[a-zA-Z0-9][a-zA-Z0-9-]*-[0-9]+\.(png|jpg|jpeg|webp|gif)$/.test(file)) return undefined
   try {
     const data = await fs.readFile(path.join(imagesDir(), file))
-    return { data, mime: mimeOfFile(file) }
+    return await prepareDisplayImage({ data, mime: mimeOfFile(file) })
   } catch {
     return undefined
   }

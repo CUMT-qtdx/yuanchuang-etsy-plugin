@@ -26,6 +26,7 @@ await f.workflow.ready
 const created = await f.workflow.start(input({ count: 3, generation: { ...input().generation, image: `data:image/png;base64,${Buffer.from(files.get('base.png')).toString('base64')}` } }), undefined, { creativity: 'balanced' })
 await f.workflow.idle()
 const product = await f.workflow.get(created.id)
+assert.ok(product.images.length === 3 && product.images.every(image => image.metadata?.status === 'cleaned'))
 const before = new Map(await Promise.all([...product.referenceFiles, ...product.images.flatMap(im => im.files)].map(async name => [name, (await f.workflow.store.readImage(product.id, name)).data])))
 const routes = makeRoutes({ settings: { describe: () => [], mutate: async () => {} }, resolve: () => ({ apiUrl: 'https://mock.invalid/v1', apiKey: 'mock-key' }), runtime: { queue: f.queue }, etsy: f.workflow })
 let browser
@@ -45,8 +46,22 @@ const origin = `http://127.0.0.1:${server.address().port}`
 try {
   browser = await chromium.launch({ channel: 'chrome', headless: true })
   const page = await browser.newPage({ viewport: { width: 1440, height: 1050 }, acceptDownloads: true })
+  // 只替换隔离测试页的写入目标，使用 Chrome 的真实 ClipboardItem 和图片读取逻辑。
+  await page.addInitScript(() => {
+    window.testClipboard = []
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { async write(items) {
+      const blob = await items[0].getType('image/png')
+      window.testClipboard.push(Array.from(new Uint8Array(await blob.arrayBuffer())))
+    } } })
+  })
   page.on('pageerror', e => errors.push(e.message)); page.on('download', d => downloads.push(d))
   await page.goto(`${origin}/?id=${product.id}`)
+  await page.getByRole('button', { name: '复制旧档案图片', exact: true }).click()
+  await page.waitForFunction(() => window.testClipboard.length === 1)
+  assert.deepEqual(new Uint8Array(await page.evaluate(() => window.testClipboard[0])), (await cleanImageMetadata(files.get('base.png'))).data)
+  await page.getByRole('button', { name: '复制带凭证图片', exact: true }).click()
+  await page.waitForFunction(() => window.testClipboard.length === 2)
+  assert.deepEqual(new Uint8Array(await page.evaluate(() => window.testClipboard[1])), (await cleanImageMetadata(files.get('c2pa.png'))).data)
   for (const name of names) {
     const event = page.waitForEvent('download'); await page.getByRole('link', { name: `下载 ${name}`, exact: true }).click()
     const download = await event; const saved = path.join(record, `浏览器单张-${name}`); await download.saveAs(saved)
@@ -65,13 +80,15 @@ try {
   const zip = await fs.readFile(zipFile), entries = readZipDirectory(zip), reports = JSON.parse(readZipEntry(zip, entries.find(x => x.name === '图片元数据处理报告.json')).toString())
   assert.equal(reports.images.length, before.size)
   for (const [name, original] of before) { const bytes = readZipEntry(zip, entries.find(x => x.name === `images/${name}`)); assert.deepEqual(new Uint8Array(bytes), (await cleanImageMetadata(original)).data); assert.deepEqual((await f.workflow.store.readImage(product.id, name)).data, original) }
-  for (const [label, key, status] of [['下载 C2PA 原文件', 'c2pa.png', '未清理'], ['下载 C2PA 部分清理文件', 'partial.png', '部分清理']]) {
+  for (const [label, key, status] of [['下载 C2PA 凭证图片', 'c2pa.png', '已清理'], ['下载 C2PA 变体图片', 'partial.png', '已清理']]) {
     const event = page.waitForEvent('download'); await page.getByRole('link', { name: label, exact: true }).click()
     const download = await event; const saved = path.join(record, `浏览器-${key}`); await download.saveAs(saved)
-    assert.deepEqual(new Uint8Array(await fs.readFile(saved)), (await cleanImageMetadata(files.get(key))).data)
+    const downloaded = new Uint8Array(await fs.readFile(saved))
+    assert.deepEqual(downloaded, (await cleanImageMetadata(files.get(key))).data)
+    assert.doesNotMatch(Buffer.from(downloaded).toString('latin1'), /caBX|PRIVATE_SIGNED_PROMPT/)
     await page.waitForFunction(s => document.querySelector('[data-export-notice]')?.textContent.includes(s), status)
   }
-  await page.screenshot({ path: path.join(record, 'C2PA部分清理状态.png'), fullPage: true })
+  await page.screenshot({ path: path.join(record, 'C2PA清理状态.png'), fullPage: true })
   for (const label of ['下载损坏图片', '下载不存在图片', '批次全部失败']) {
     const count = downloads.length; await page.getByText(label, { exact: true }).click()
     await page.waitForFunction(() => document.querySelector('[data-export-notice]')?.textContent.startsWith('导出失败'))
@@ -89,11 +106,14 @@ try {
   }
   await page.screenshot({ path: path.join(record, '批量部分失败状态.png'), fullPage: true })
   const signedStart = downloads.length, signedEvent = page.waitForEvent('download')
-  await page.getByRole('button', { name: '凭证保护与失败混合', exact: true }).click()
+  await page.getByRole('button', { name: 'C2PA 清理与失败混合', exact: true }).click()
   const signedDownload = await signedEvent, signedFile = path.join(record, '混合批次-C2PA.png'); await signedDownload.saveAs(signedFile)
   await page.waitForFunction(() => document.querySelector('[data-export-notice]')?.textContent.includes('已下载 1 张，1 张未导出'))
-  assert.equal(downloads.length - signedStart, 1); assert.deepEqual(new Uint8Array(await fs.readFile(signedFile)), files.get('c2pa.png'))
-  assert.match(await page.locator('[data-export-notice]').innerText(), /未清理 1 张/)
+  assert.equal(downloads.length - signedStart, 1)
+  const mixedSigned = new Uint8Array(await fs.readFile(signedFile))
+  assert.deepEqual(mixedSigned, (await cleanImageMetadata(files.get('c2pa.png'))).data)
+  assert.doesNotMatch(Buffer.from(mixedSigned).toString('latin1'), /caBX|PRIVATE_SIGNED_PROMPT/)
+  assert.match(await page.locator('[data-export-notice]').innerText(), /已清理 1 张/)
   const canvasEvent = page.waitForEvent('download'); await page.getByRole('button', { name: '画布文件节点下载', exact: true }).click(); await canvasEvent
   // 真正的创作区、原图弹层与现有 ZIP 按钮。
   await page.goto(`${origin}/studio`)
@@ -102,6 +122,10 @@ try {
   await single.waitFor({ timeout: 15000 })
   const realSingle = page.waitForEvent('download'); await single.click(); await realSingle
   await page.getByRole('button', { name: '查看大图', exact: true }).first().click()
+  const preview = await page.locator('[data-creation-full-image]').getAttribute('src')
+  const imageUrl = new URL(preview, origin), imageResponse = await fetch(imageUrl)
+  assert.equal(imageResponse.headers.get('x-image-metadata-status'), 'cleaned')
+  assert.deepEqual(Buffer.from(await imageResponse.arrayBuffer()), before.get(imageUrl.searchParams.get('file')))
   const lightboxEvent = page.waitForEvent('download'); await page.locator('[data-creation-download]').click(); await lightboxEvent
   await page.screenshot({ path: path.join(record, '创作预览导出状态.png'), fullPage: true })
   await page.getByRole('button', { name: '关闭图片预览', exact: true }).click()
@@ -130,7 +154,7 @@ try {
   assert.equal(downloads.length, count)
   const response = await fetch(`${origin}/api/dsh-imagegen/etsy/export?id=${product.id}`)
   assert.equal(response.status, 400); assert.match((await response.json()).message, /未生成 ZIP/)
-  const result = { passed: true, browser: 'Chrome', singleFormats: names, batchImages: 3, zipImageCount: reports.images.length, originalBytesUnchanged: true, creationDownload: true, previewDownload: true, creationZip: true, canvasFileDownload: true, c2paPartialAndUncleanedStatus: true, corruptSingleNoDownload: true, mixedBatchExportsGoodImages: 2, mixedBatchReportsFailures: 2, mixedZipExportsGoodImages: before.size - 2, mixedZipReportsFailures: 2, c2paNotClassifiedAsFailure: true, allFailedBatchNoDownload: true, allFailedZipNoDownload: true, zipFailureReturnsJson: true, runtimeErrors: errors, realModelCalls: 0 }
+  const result = { passed: true, browser: 'Chrome', generationCleaned: 3, previewMatchesArchive: true, clipboardSink: 'isolated', clipboardPrivacyCleaned: true, clipboardC2paCleaned: true, singleFormats: names, batchImages: 3, zipImageCount: reports.images.length, originalBytesUnchanged: true, creationDownload: true, previewDownload: true, creationZip: true, canvasFileDownload: true, c2paRemovedStatus: true, corruptSingleNoDownload: true, mixedBatchExportsGoodImages: 2, mixedBatchReportsFailures: 2, mixedZipExportsGoodImages: before.size - 2, mixedZipReportsFailures: 2, c2paNotClassifiedAsFailure: true, allFailedBatchNoDownload: true, allFailedZipNoDownload: true, zipFailureReturnsJson: true, runtimeErrors: errors, realModelCalls: 0 }
   await fs.writeFile(path.join(record, '浏览器与ZIP验收.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result, null, 2))
 } finally {
   await browser?.close(); await new Promise(resolve => server.close(resolve)); f.workflow.dispose(); await f.workflow.idle()

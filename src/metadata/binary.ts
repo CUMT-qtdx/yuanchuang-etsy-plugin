@@ -38,4 +38,4 @@ export function jpegSegment(marker: number, data: Uint8Array): Uint8Array {
   out.set([255, marker]); view(out).setUint16(2, data.length + 2); out.set(data, 4)
   return out
 }
-export const same = (a: Uint8Array, b: Uint8Array): boolean => a.length === b.length && a.every((x, i) => x === b[i])
+export const same = (a: Uint8Array, b: Uint8Array): boolean => a === b || (a.length === b.length && a.every((x, i) => x === b[i]))

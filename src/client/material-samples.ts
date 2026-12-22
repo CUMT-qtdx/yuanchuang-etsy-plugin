@@ -5,7 +5,7 @@ import { etsyCall } from './etsy-api.ts'
 export async function cropMaterialSamples(product: EtsyProduct, design: FinalDesign): Promise<Array<{ index: number; dataUrl: string; width: number; height: number }>> {
   const source = product.images.find(image => image.id === design.imageId), reference = design.materialReference
   if (!source?.files[0] || !reference || reference.sourceImageId !== source.id) throw new Error('主图材质参考尚未准备完成')
-  const response = await fetch(`${ETSY_API}/image?id=${encodeURIComponent(product.id)}&file=${encodeURIComponent(source.files[0])}`)
+  const response = await fetch(`${ETSY_API}/image?id=${encodeURIComponent(product.id)}&file=${encodeURIComponent(source.files[0])}&preview=2`)
   if (!response.ok) throw new Error('主图原文件读取失败，未提交角度生图')
   const bitmap = await createImageBitmap(await response.blob())
   try {

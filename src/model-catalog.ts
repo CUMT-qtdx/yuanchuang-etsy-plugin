@@ -114,6 +114,7 @@ export function promptCharLimit(model: string): number | null {
 /** Official Gemini image ids served by Nano Banana gateways. */
 const NANOBANANA_GEMINI_IDS = new Set([
   'gemini-nano-banana-2.1',
+  'gemini-nano-banana-3',
   'gemini-3-pro-image',
   'gemini-3-pro-image-preview',
   'gemini-3.1-flash-image',
@@ -128,7 +129,7 @@ export function describeModel(model: string): ModelCatalogEntry {
   if (/^gpt-image/i.test(id)) return { family: 'gpt-image', ...ENTRIES['gpt-image'] }
   if (/^dall-e/i.test(id)) return { family: 'dall-e', ...ENTRIES['dall-e'] }
   if (/^grok-imagine(?:-|$)/.test(id)) return { family: 'grok', ...ENTRIES.grok }
-  if (/^nanobanana/i.test(id) || NANOBANANA_GEMINI_IDS.has(id)) return { family: 'nanobanana', ...ENTRIES.nanobanana }
+  if (/^nanobanana/i.test(id) || /^gemini-nano-banana(?:[-.]|$)/i.test(id) || NANOBANANA_GEMINI_IDS.has(id)) return { family: 'nanobanana', ...ENTRIES.nanobanana }
   if (/^(?:doubao-)?seedream/i.test(id)) return { family: 'seedream', ...ENTRIES.seedream }
   if (/^(?:glm-image|cogview(?:-|$))/i.test(id)) return { family: 'zhipu', ...ENTRIES.zhipu }
   if (/^qwen-image(?:[-_.]|$)/i.test(id)) return { family: 'qwen', ...ENTRIES.qwen }
@@ -141,7 +142,7 @@ export function describeModel(model: string): ModelCatalogEntry {
  *  image model naming conventions without treating every unknown model as an
  *  image model. */
 export function isLikelyImageModelId(model: string): boolean {
-  return /(?:^|[-_.])(?:image|img|diffusion|flux|cogview|imagen|seedream|nanobanana|grok-imagine|dall-e|stable-diffusion|sdxl|pixart|kolors|ideogram|midjourney|recraft|hunyuan|jimeng|wanx|hidream|playground)(?:$|[-_.])/i.test(model.trim())
+  return /(?:^|[-_.])(?:image|img|diffusion|flux|cogview|imagen|seedream|nanobanana|nano-banana|grok-imagine|dall-e|stable-diffusion|sdxl|pixart|kolors|ideogram|midjourney|recraft|hunyuan|jimeng|wanx|hidream|playground)(?:$|[-_.])/i.test(model.trim())
 }
 
 /** The family a model id routes its request through. */

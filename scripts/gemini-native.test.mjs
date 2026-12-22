@@ -52,8 +52,8 @@ test('1K 限制与缺少参考图会在联网前明确拒绝',async()=>{
  await assert.rejects(generateImage(config,{...request,image:undefined}),e=>e.code==='edit-image-missing')
 })
 test('原生模型检测兼容 OpenAI 目录与 Google name 结构',async()=>{
- const urls=[];globalThis.fetch=async url=>{urls.push(url);return String(url).includes('/v1/models')?json({error:{message:'not found'}},404):json({models:[{name:'models/gemini-3-pro-image',supportedGenerationMethods:['generateContent']},{name:'models/gemini-nano-banana-2.1'}]})}
- assert.deepEqual(await listImageModels(config),['gemini-3-pro-image','gemini-nano-banana-2.1'])
+ const urls=[];globalThis.fetch=async url=>{urls.push(url);return String(url).includes('/v1/models')?json({error:{message:'not found'}},404):json({models:[{name:'models/gemini-3-pro-image',supportedGenerationMethods:['generateContent']},{name:'models/gemini-nano-banana-2.1'},{name:'models/gemini-nano-banana-3'}]})}
+ assert.deepEqual(await listImageModels(config),['gemini-3-pro-image','gemini-nano-banana-2.1','gemini-nano-banana-3'])
  assert.deepEqual(urls,['https://creative.example/v1/models','https://creative.example/v1beta/models'])
 })
 test('原生入口同时兼容文生图及 HTTP 200 内嵌错误',async()=>{
@@ -73,4 +73,34 @@ test('既有 Gemini Chat 请求保持 messages 和 stream 结构',async()=>{
  assert.equal(sent.url,'https://chat.example/v1/chat/completions')
  const body=JSON.parse(sent.options.body);assert.equal(body.stream,false);assert.equal(body.messages[0].content[1].type,'image_url');assert.equal(body.generationConfig,undefined)
  assert.equal(result.images.length,1)
+})
+
+test('贴纸主图下载掉线及临时限流仅重取原图，生成请求只发送一次', async () => {
+  const signed='https://cdn.example/complete.jpg?signature=mock-only'
+  let generations=0,reads=0
+  globalThis.fetch=async(url,options={})=>{
+    if (options.method==='POST') {
+      generations++
+      return json({candidates:[{content:{parts:[{fileData:{mimeType:'image/png',fileUri:signed}}]}}]})
+    }
+    assert.equal(url,signed)
+    assert.equal(new Headers(options.headers).has('authorization'),false)
+    assert.equal(new Headers(options.headers).has('x-goog-api-key'),false)
+    reads++
+    if (reads===1) throw new TypeError('fetch failed')
+    if (reads===2) return new Response('稍后重试',{status:503})
+    return new Response(Buffer.from(png,'base64'),{headers:{'content-type':'image/png'}})
+  }
+  const result=await generateImage(config,{...request,n:1,retryStickerDownload:true})
+  assert.equal(generations,1);assert.equal(reads,3);assert.equal(result.images[0].b64,png)
+})
+test('不可用的签名链接不泄漏凭据，禁止再次提交生图', async () => {
+  let calls=0
+  globalThis.fetch=async(url,options={})=>{
+    calls++
+    if(options.method==='POST')return json({candidates:[{content:{parts:[{fileData:{fileUri:'https://cdn.example/new.png?signature=not-shown'}}]}}]})
+    return new Response('链接过期',{status:403})
+  }
+  await assert.rejects(generateImage(config,{...request,n:1,retryStickerDownload:true}),e=>e.code==='sticker-download-failed' && !e.message.includes('not-shown'))
+  assert.equal(calls,2)
 })
