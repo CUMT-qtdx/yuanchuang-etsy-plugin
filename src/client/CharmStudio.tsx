@@ -9,6 +9,7 @@ import {
 } from '../etsy/charm/options.ts'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
 import { CreationImageViewer } from './CreationImageViewer.tsx'
+import { StudioProgressBar, stageToProgressPhase } from './StudioProgressBar.tsx'
 import type { CharmStudioProps } from './creative-studio.ts'
 import { copyImageUrl } from './image-clipboard.ts'
 import css from './charm-studio.module.css'
@@ -96,7 +97,11 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
   const compareSource = beforeUrl ?? record?.subject ?? refs.subject
   const displayedUrl = compareBefore && compareSource ? compareSource : pic?.url
   const actual = dimensions && displayedUrl === dimensions.url ? dimensions : undefined
-  const pending = props.history.some(item => item.pending) || submitting || revising
+  const pendingRecord = props.history.find(item => item.pending)
+  const pending = !!pendingRecord || submitting || revising
+  const livePhase = pendingRecord?.progress ? stageToProgressPhase(pendingRecord.progress.phase) : 'submitted'
+  const liveTotal = pendingRecord?.progress?.total ?? (revising ? 1 : settings.count)
+  const liveDone = pendingRecord?.progress?.done ?? 0
   const busy = props.busy || submitting || revising || reading
   const canSubmit = !!refs.subject && !busy && !pending
   const canRevise = !!pic && !!reviseText.trim() && !busy && !pending
@@ -109,6 +114,7 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
     setLightbox(false); setSelected(item.id); setSettings(normalizeCharmSettings({ ...item.charmSettings, ratio: '1:1' }))
     setRefs({ subject: item.subject, detail: item.craft }); setIndex(0); setError('')
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
+    props.onSelectRecord?.(item.id)
   }
 
   useEffect(() => {
@@ -233,6 +239,7 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
     setLightbox(false); setSelected(newDesign); setFinished(undefined)
     setSettings(defaultCharmSettings); setRefs({}); setError(''); setIndex(0)
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
+    props.onSelectRecord?.('')
   }
 
   useEffect(() => {
@@ -330,17 +337,44 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
           </div>
 
           {pending && !pic ? (
-            <div className={css.placeholder} role="status">
-              <LoaderCircle size={28} className={css.spin}/>
-              <strong>正在生成挂饰主图…</strong>
-              <span>严格锁定原图每一个金属件、珠链与宝石细节，搭配「{material.scene.label}」极简自然光场景</span>
+            <div className={css.progressStage}>
+              <StudioProgressBar
+                mode="direct"
+                variant="card"
+                phase={livePhase}
+                runKey={pendingRecord?.id ?? `charm-submit-${operation.current}`}
+                startedAt={pendingRecord?.progress?.startedAt}
+                badge={liveTotal > 1 ? `已完成 ${liveDone} / ${liveTotal} 张` : material.scene.label}
+                model={pendingRecord?.progress?.model}
+                done={liveDone}
+                total={liveTotal}
+                stages={pendingRecord?.progress?.stages}
+              />
             </div>
           ) : pic && record ? (
-            <button type="button" className={css.result} onClick={() => setLightbox(true)} aria-label="预览挂饰成品大图">
-              <img key={displayedUrl} src={displayedUrl} alt={record.title + '，第 ' + (index + 1) + ' 张'}
-                onLoad={event => setDimensions({ url: displayedUrl!, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
-              {compareBefore && compareSource && <span className={css.compareBadge}>{beforeUrl ? '修改前成品' : '实物原图'}</span>}
-            </button>
+            <>
+              {pending && (
+                <div className={css.progressBanner}>
+                  <StudioProgressBar
+                    mode="direct"
+                    variant="banner"
+                    phase={livePhase}
+                    runKey={pendingRecord?.id ?? `charm-revise-${operation.current}`}
+                    startedAt={pendingRecord?.progress?.startedAt}
+                    badge={revising ? '局部精修' : `已完成 ${liveDone} / ${liveTotal} 张`}
+                    model={pendingRecord?.progress?.model}
+                    done={liveDone}
+                    total={liveTotal}
+                    stages={pendingRecord?.progress?.stages}
+                  />
+                </div>
+              )}
+              <button type="button" className={css.result} onClick={() => setLightbox(true)} aria-label="预览挂饰成品大图">
+                <img key={displayedUrl} src={displayedUrl} alt={record.title + '，第 ' + (index + 1) + ' 张'}
+                  onLoad={event => setDimensions({ url: displayedUrl!, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
+                {compareBefore && compareSource && <span className={css.compareBadge}>{beforeUrl ? '修改前成品' : '实物原图'}</span>}
+              </button>
+            </>
           ) : (
             <div className={css.placeholder}>
               {refs.subject ? (

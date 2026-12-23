@@ -1,4 +1,4 @@
-import { creativeStart } from './creative.ts'
+import { creativeReorderSlot, creativeStart } from './creative.ts'
 import { isAuxiliaryWorkroom, isWorkroomId, STUDIO_MODULES } from '../studios/registry.ts'
 import { creativityMode } from './design-strategy.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
@@ -19,7 +19,7 @@ async function read(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = []; let length = 0
   for await (const chunk of req) {
     const bytes = Buffer.from(chunk); length += bytes.length
-    if (length > 32 * 1024 * 1024) throw new Error('商品请求超过大小限制')
+    if (length > 96 * 1024 * 1024) throw new Error('商品请求超过大小限制')
     chunks.push(bytes)
   }
   const value: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -80,6 +80,10 @@ export function makeEtsyRoutes(deps: {
     action('save-model-choices', async body => { if (!deps.modelControls) throw new Error('当前宿主未提供模型选择设置'); return deps.modelControls.save(body) }),
     action('list', async () => workflow.list('products')),
     action('creative-start', async body => workflow.start(creativeStart(body, deps.normalize))),
+    action('creative-reorder-slot', async body => {
+      const slot = creativeReorderSlot(body, deps.normalize)
+      return workflow.regenerateReorderSlot(slot.id, slot.slotIndex, slot.layout, slot.generation)
+    }),
     action('creative-list', async body => {
       if (!isAuxiliaryWorkroom(body.kind)) throw new Error('请选择工作台')
       return workflow.list(body.kind)

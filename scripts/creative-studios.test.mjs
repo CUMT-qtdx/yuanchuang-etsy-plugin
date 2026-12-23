@@ -192,3 +192,81 @@ test('贴纸 follow 构图模式保留原图画幅并始终内置角标清理', 
   assert.match(f.seen[0].prompt, /超值特惠/)
   assert.equal((await f.workflow.get(job.id)).creative.layout.layout, 'follow')
 })
+test('生图阶段实时同步：dispatch 后立即进入 generating，并按 fetching -> finalizing -> completed 推进不卡死在 preparing', async t => {
+  let releaseGenerating, releaseFetching
+  const generatingGate = new Promise(resolve => { releaseGenerating = resolve })
+  const fetchingGate = new Promise(resolve => { releaseFetching = resolve })
+  const f = await setup(t, {
+    generate: async (_req, _index, _signal, reportStage) => {
+      reportStage?.('generating')
+      await generatingGate
+      reportStage?.('fetching')
+      await fetchingGate
+      reportStage?.('finalizing')
+      return { images: [{ b64: pixel, mime: 'image/png' }] }
+    },
+  })
+  const job = await f.start(reorder())
+  // 刚提交完成即可在 workflow.get 中观察到 generating，而非卡死在 preparing
+  const p1 = await f.post('get', { id: job.id })
+  assert.equal(p1.images[0].generation.status, 'running')
+  assert.equal(p1.images[0].generation.phase, 'generating')
+  releaseGenerating()
+  // 等到 fetching 阶段落盘
+  let phase2 = p1.images[0].generation.phase
+  for (let i = 0; i < 40 && phase2 !== 'fetching'; i++) {
+    await new Promise(resolve => setTimeout(resolve, 15))
+    phase2 = (await f.post('get', { id: job.id })).images[0].generation.phase
+  }
+  assert.equal(phase2, 'fetching')
+  releaseFetching()
+  await f.workflow.idle()
+  const p3 = await f.post('get', { id: job.id })
+  assert.equal(p3.images[0].generation.status, 'completed')
+  assert.equal(p3.images[0].generation.phase, 'completed')
+})
+test('贴纸多图混排整批合并为一条记录（含本机图+多张AI图），单槽换版式原地更新不裂出散乱记录', async t => {
+  const f = await setup(t)
+  const batchJob = await f.start({
+    kind: 'reorder',
+    requestKey: crypto.randomUUID(),
+    generation,
+    batch: [
+      { fileName: '01_整齐平铺.png', engine: 'local-rows', subject: photo, localResult: photo, count: 50 },
+      { fileName: '02_叠放图A.png', engine: 'ai', subject: photo, ratio: '1:1', layout: { source: 'stack', layout: 'cloud', density: 'normal', hero: 'change', removeBadges: true } },
+      { fileName: '03_叠放图B.png', engine: 'ai', subject: photo, ratio: '1:1', layout: { source: 'stack', layout: 'wreath', density: 'normal', hero: 'change', removeBadges: true } },
+      { fileName: '04_叠放图C.png', engine: 'ai', subject: photo, ratio: '1:1', layout: { source: 'stack', layout: 'heart', density: 'normal', hero: 'change', removeBadges: true } },
+    ],
+  })
+  await f.workflow.idle()
+  // 左侧列表只有 1 条记录，包含全部 4 张（本机图零 AI 调用，AI 仅调用 3 次）
+  const list = await f.post('creative-list', { kind: 'reorder' })
+  assert.equal(list.length, 1)
+  assert.equal(list[0].id, batchJob.id)
+  assert.equal(list[0].facts.name, '贴纸批量重排 · 4张')
+  assert.equal(list[0].referenceFiles.length, 4)
+  assert.equal(list[0].images.length, 4)
+  assert.equal(list[0].creative.batch.length, 4)
+  assert.equal(list[0].creative.batch[0].engine, 'local-rows')
+  assert.equal(list[0].creative.batch[0].count, 50)
+  assert.equal(f.counts.generation, 3)
+  assert.ok(list[0].images.every(img => img.generation.status === 'completed' && img.files.length === 1))
+  // 原地换第 2 张（slotIndex=1）版式为银杏折扇 fan，不新增左侧记录、不改动其余 3 张
+  const prevSlot0File = list[0].images[0].files[0]
+  const prevSlot2File = list[0].images[2].files[0]
+  await f.post('creative-reorder-slot', {
+    id: batchJob.id,
+    slotIndex: 1,
+    ratio: '1:1',
+    layout: { source: 'stack', layout: 'fan', density: 'normal', hero: 'change', removeBadges: true },
+    generation,
+  })
+  await f.workflow.idle()
+  const listAfter = await f.post('creative-list', { kind: 'reorder' })
+  assert.equal(listAfter.length, 1)
+  assert.equal(f.counts.generation, 4)
+  assert.equal(listAfter[0].creative.batch[1].layout.layout, 'fan')
+  assert.equal(listAfter[0].images[0].files[0], prevSlot0File)
+  assert.equal(listAfter[0].images[2].files[0], prevSlot2File)
+  assert.equal(listAfter[0].images[1].generation.status, 'completed')
+})

@@ -8,7 +8,7 @@
 export const IMAGEGEN_SETTINGS_NAMESPACE = 'dsh-imagegen'
 
 /** Published package version shared by the host updater and the client UI. */
-export const PLUGIN_VERSION = '2.2.1-etsy'
+export const PLUGIN_VERSION = '2.2.2-etsy'
 // 在正式版后加修订号用于本地试装，后续正式包会自动隐藏测试标记。
 export const LOCAL_STUDIO_PREVIEW = /-etsy\.\d+$/.test(PLUGIN_VERSION)
 
@@ -1198,10 +1198,15 @@ export interface PresetProviderView {
 
 export type GenerationTaskStatus = 'queued' | 'running' | 'completed' | 'failed' | 'cancelled'
 
+/** Real-time sub-stage within an active image generation task. */
+export type GenerationStage = 'queued' | 'preparing' | 'generating' | 'fetching' | 'finalizing' | 'completed'
+
 export interface GenerationTask extends EcommerceTaskMeta {
   id: string
   request: GenerateRequest
   status: GenerationTaskStatus
+  stage?: GenerationStage
+  stageUpdatedAt?: number
   createdAt: number
   startedAt?: number
   finishedAt?: number

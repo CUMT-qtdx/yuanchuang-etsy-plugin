@@ -1,7 +1,7 @@
 /** In-memory, host-resident image generation queue. */
 
 import { randomUUID } from 'node:crypto'
-import type { GenerateRequest, GenerateResult, GenerationTask, GenerationTaskSummary } from './protocol.ts'
+import type { GenerateRequest, GenerateResult, GenerationStage, GenerationTask, GenerationTaskSummary } from './protocol.ts'
 
 export type GenerationTaskListener = (task: GenerationTask) => void
 
@@ -12,7 +12,11 @@ export class GenerationTaskQueue {
   private running = 0
 
   constructor(
-    private readonly run: (request: GenerateRequest, signal: AbortSignal) => Promise<GenerateResult>,
+    private readonly run: (
+      request: GenerateRequest,
+      signal: AbortSignal,
+      reportStage?: (stage: GenerationStage) => void,
+    ) => Promise<GenerateResult>,
     private readonly concurrency = 1,
     private readonly executionBudget?: (request: GenerateRequest) => number | undefined,
   ) {}
@@ -56,7 +60,8 @@ export class GenerationTaskQueue {
   }
 
   submit(request: GenerateRequest): GenerationTask {
-    const task: GenerationTask = { id: randomUUID(), request: { ...request }, status: 'queued', createdAt: Date.now() }
+    const now = Date.now()
+    const task: GenerationTask = { id: randomUUID(), request: { ...request }, status: 'queued', stage: 'queued', stageUpdatedAt: now, createdAt: now }
     this.tasks.unshift(task)
     this.publish(task)
     this.drain()
@@ -95,17 +100,29 @@ export class GenerationTaskQueue {
   }
 
   private async runTask(task: GenerationTask): Promise<void> {
+    const now = Date.now()
     task.status = 'running'
-    task.startedAt = Date.now()
+    task.stage = 'preparing'
+    task.startedAt = now
+    task.stageUpdatedAt = now
     this.publish(task)
     const controller = new AbortController()
     this.controllers.set(task.id, controller)
+    const reportStage = (stage: GenerationStage): void => {
+      if (task.status !== 'running' || task.stage === stage) return
+      task.stage = stage
+      task.stageUpdatedAt = Date.now()
+      this.publish(task)
+    }
     try {
-      const result = await this.run(task.request, controller.signal)
+      const result = await this.run(task.request, controller.signal, reportStage)
       if (this.tasks.find(item => item.id === task.id)?.status !== 'cancelled') {
+        const doneAt = Date.now()
         task.status = 'completed'
+        task.stage = 'completed'
         task.result = result
-        task.finishedAt = Date.now()
+        task.finishedAt = doneAt
+        task.stageUpdatedAt = doneAt
         this.publish(task)
       }
     } catch (error) {
@@ -139,6 +156,8 @@ export class GenerationTaskQueue {
       id: task.id,
       request,
       status: task.status,
+      ...task.stage === undefined ? {} : { stage: task.stage },
+      ...task.stageUpdatedAt === undefined ? {} : { stageUpdatedAt: task.stageUpdatedAt },
       createdAt: task.createdAt,
       ...task.startedAt === undefined ? {} : { startedAt: task.startedAt },
       ...task.finishedAt === undefined ? {} : { finishedAt: task.finishedAt },

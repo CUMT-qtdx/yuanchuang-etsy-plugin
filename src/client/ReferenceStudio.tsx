@@ -21,6 +21,7 @@ import { CreationHistory } from './CreationHistory.tsx'
 import { CreationImageViewer, type CreationPreviewImage } from './CreationImageViewer.tsx'
 import { AutoSizeTextarea } from './AutoSizeTextarea.tsx'
 import { StudioModelPanel } from './StudioModelPanel.tsx'
+import { StudioProgressBar, stageToProgressPhase, type StudioProgressPhase } from './StudioProgressBar.tsx'
 import type { ModelPickerValue } from './ModelPicker.tsx'
 import { imageCopyStage, productStages } from '../etsy/selected-copy.ts'
 import { listingUsesEnglish } from '../etsy/copy-style.ts'
@@ -301,6 +302,61 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const staleCopy = !!product?.copyImageId && chosen?.id !== product.copyImageId
   const updatingCopy = product?.copyStage.status === 'running' || product?.copyStage.status === 'queued'
   const activeTask = product && productStages(product).some(stage => ['queued', 'running'].includes(stage.status))
+  const feltPhaseRank: Record<StudioProgressPhase, number> = {
+    submitted: 0, analyzing: 1, dispatching: 2, generating: 3, fetching: 4, finalizing: 5, completed: 6,
+  }
+  const feltRunningImages = product?.images.filter(image => image.generation.status === 'running') ?? []
+  const feltQueuedImages = product?.images.filter(image => image.generation.status === 'queued') ?? []
+  const feltCompletedImages = product?.images.filter(image => image.generation.status === 'completed' && image.files.length > 0).length ?? 0
+  const feltTotalImages = Math.max(1, product?.images.length ?? count)
+  const feltLiveProgress = ((): { phase: StudioProgressPhase; startedAt?: number; runKey: string; badge: string; detail?: string } | undefined => {
+    if (busy) {
+      return { phase: 'submitted', runKey: `submit-${requestKey.current || referenceSession}`, badge: `${count} 张` }
+    }
+    if (!product) return undefined
+    const planningStatus = product.planning?.status
+    if (planningStatus === 'queued') {
+      return { phase: 'submitted', startedAt: product.createdAt, runKey: product.id, badge: `${feltTotalImages} 张` }
+    }
+    if (planningStatus === 'running') {
+      return {
+        phase: 'analyzing',
+        startedAt: product.planning?.startedAt ?? product.createdAt,
+        runKey: product.id,
+        badge: `${feltTotalImages} 张`,
+        detail: product.planning && product.planning.attempts > 1 ? '方案不够完整，正在自动补充并重新规划…' : undefined,
+      }
+    }
+    if (feltRunningImages.length > 0) {
+      const bestPhase = feltRunningImages.reduce<StudioProgressPhase>((best, img) => {
+        const mapped = img.generation.phase === 'queued' || img.generation.phase === 'preparing'
+          ? 'dispatching'
+          : img.generation.phase
+            ? stageToProgressPhase(img.generation.phase)
+            : 'generating'
+        return feltPhaseRank[mapped] > feltPhaseRank[best] ? mapped : best
+      }, 'dispatching')
+      const earliest = feltRunningImages.reduce<number | undefined>((min, img) => {
+        const t = img.generation.startedAt
+        return t && (min === undefined || t < min) ? t : min
+      }, undefined) ?? product.createdAt
+      return {
+        phase: bestPhase,
+        startedAt: earliest,
+        runKey: `${product.id}-${product.round ?? 1}`,
+        badge: `已完成 ${feltCompletedImages} / ${feltTotalImages} 张`,
+      }
+    }
+    if (feltQueuedImages.length > 0) {
+      return {
+        phase: 'dispatching',
+        startedAt: product.planning?.finishedAt ?? product.createdAt,
+        runKey: `${product.id}-${product.round ?? 1}`,
+        badge: `已完成 ${feltCompletedImages} / ${feltTotalImages} 张`,
+      }
+    }
+    return undefined
+  })()
   const copiesReady = product?.images.filter(image => image.kind !== 'view' && image.files.length && imageCopyStage(product, image).status === 'completed' && !product.imageCopies?.[image.id]?.copy.fieldIssues?.length && (product.imageCopies?.[image.id]?.factsRevision ?? product.copyFactsRevision ?? 1) === (product.factsRevision ?? 1)).length ?? 0
   const missingCopies = product?.images.filter(image => image.kind !== 'view' && image.files.length && !['completed', 'queued', 'running'].includes(imageCopyStage(product, image).status)).length ?? 0
   const storedSelectedCopy = chosen && product ? product.imageCopies?.[chosen.id]?.copy ?? (product.copyImageId === chosen.id ? product.copy : undefined) : undefined
@@ -319,7 +375,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     ? ''
     : (selectedAux[room] !== undefined
       ? selectedAux[room]!
-      : (room === 'hoop' || room === 'charm' ? (studio.history[0]?.id ?? '') : ''))
+      : (studio.history[0]?.id ?? ''))
   const sidebar = room === 'felt' ? history : <StudioShelf
     key={room}
     kind={room}
@@ -333,7 +389,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     }}
     onDelete={async recordId => {
       await studio.change('delete', recordId)
-      if ((room === 'hoop' || room === 'charm') && auxSelectedId === recordId) {
+      if (auxSelectedId === recordId) {
         setSelectedAux(prev => ({ ...prev, [room]: '' }))
         setOpenRecord(prev => ({ ...prev, [room]: { id: '' } }))
       }
@@ -371,7 +427,29 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
         <div className={css.stage}>
         <DesignReferences active={room === 'felt' && !imagePreview} key={`${id}:${referenceSession}`} value={references} onChange={value => { setReferenceDraft(value); requestKey.current = '' }} onError={setError} />
       {error ? <p className={css.error} role="alert">{error}</p> : null}
-      {product?.planning ? <div className={css.progress} role="status"><span>{product.planning.status === 'completed' ? `✓ 已完成参考图分析与${product.referencePlan?.plans.length ?? count}方案规划` : product.planning.status === 'running' || product.planning.status === 'queued' ? `${product.planning.attempts > 1 ? '方案不完整，正在重新分析并规划' : '正在理解参考图并规划'}${product.images.filter(image => image.kind !== 'view').length}个方向…` : `参考图分析${stageText[product.planning.status]}`}</span>{product.planning.error ? <span className={css.error}>{product.planning.error}</span> : null}<span>{product.images.filter(image => image.generation.status === 'completed').length} 张图片已保存 · {copiesReady} 份图文已就绪</span>{activeTask ? <button type="button" onClick={() => { void action('cancel') }}>停止未完成任务</button> : null}</div> : null}
+      {feltLiveProgress ? (
+        <div className={css.progressBanner}>
+          <StudioProgressBar
+            mode="felt"
+            variant="banner"
+            phase={feltLiveProgress.phase}
+            runKey={feltLiveProgress.runKey}
+            startedAt={feltLiveProgress.startedAt}
+            badge={feltLiveProgress.badge}
+            detail={feltLiveProgress.detail}
+            model={product?.request.model || currentRequest.model}
+            done={feltCompletedImages}
+            total={feltTotalImages}
+            stages={product && product.planning?.status !== 'running' && product.planning?.status !== 'queued'
+              ? product.images.map(img => ({ status: img.generation.status, phase: img.generation.phase, startedAt: img.generation.startedAt }))
+              : undefined}
+            stopLabel="停止未完成任务"
+            onStop={activeTask ? () => { void action('cancel') } : undefined}
+          />
+        </div>
+      ) : product?.planning ? (
+        <div className={css.progress} role="status"><span>{product.planning.status === 'completed' ? `✓ 已完成参考图分析与${product.referencePlan?.plans.length ?? count}方案规划` : `参考图分析${stageText[product.planning.status]}`}</span>{product.planning.error ? <span className={css.error}>{product.planning.error}</span> : null}<span>{product.images.filter(image => image.generation.status === 'completed').length} 张图片已保存 · {copiesReady} 份图文已就绪</span>{activeTask ? <button type="button" onClick={() => { void action('cancel') }}>停止未完成任务</button> : null}</div>
+      ) : null}
         <section><div className={css.sectionHeading}><h3>{product ? `设计探索（${product.images.filter(image => image.kind !== 'view' && image.files.length).length}）${product.round ? ` · 第${product.round}轮` : ''}` : `${count}个设计方案`}</h3><small>{product ? '选中设计后可继续精修或确定主设计' : '上传后根据主体细节规划'}</small></div><div className={product ? css.grid : css.directions}>
           {cards.map(({ plan, image, index }) => {
             if (!product) {
@@ -385,7 +463,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
             const copyState = product && image ? imageCopyStage(product, image) : undefined
             const oldQuality = !!image?.report && (image.qualityFactsRevision ?? 1) !== (product?.factsRevision ?? 1)
             return <article className={css.design} key={image?.id ?? plan.id} data-design-plan={plan.id} data-creation-image={image?.id ?? plan.id} data-selected={selected ? 'true' : undefined}>
-              <div className={css.designImage}>{image?.files[0] && product ? <button type="button" className={css.previewTrigger} aria-label={`查看大图：${plan.name}`} onClick={() => openImage(image.id)}><img src={asset(product, image.files[0])} alt={`设计方案 ${index + 1}`} /><span className={css.previewHint}>点击查看大图</span></button> : <div className={css.placeholder}><span>0{index + 1}</span><small>{product ? product.planning?.status === 'running' ? '正在规划' : stageText[image?.generation.status ?? 'queued'] : '等待你的参考图'}</small></div>}{pending ? <span className={css.working}>正在生成新版本…</span> : null}{image?.report ? <span className={css.quality} data-quality={image.report.status}>{oldQuality ? '旧资料检查' : image.report.status === 'PASS' ? '可用建议' : image.report.status === 'REVISE' ? '建议修改' : image.report.status === 'REJECT' ? '需重点复核' : '待确认'}</span> : null}</div>
+              <div className={css.designImage}>{image?.files[0] && product ? <button type="button" className={css.previewTrigger} aria-label={`查看大图：${plan.name}`} onClick={() => openImage(image.id)}><img src={asset(product, image.files[0])} alt={`设计方案 ${index + 1}`} /><span className={css.previewHint}>点击查看大图</span></button> : <div className={css.placeholder}><span>0{index + 1}</span><small>{product ? product.planning?.status === 'running' ? '正在读图规划' : image?.generation.status === 'running' ? (image.generation.phase === 'fetching' ? '回传原图中' : image.generation.phase === 'finalizing' ? '清理元数据中' : '云端绘图中') : stageText[image?.generation.status ?? 'queued'] : '等待你的参考图'}</small></div>}{pending ? <span className={css.working}>{image?.generation.phase === 'fetching' ? '模型已出图，正在回传…' : image?.generation.phase === 'finalizing' ? '正在清理元数据…' : '云端绘图中…'}</span> : null}{image?.report ? <span className={css.quality} data-quality={image.report.status}>{oldQuality ? '旧资料检查' : image.report.status === 'PASS' ? '可用建议' : image.report.status === 'REVISE' ? '建议修改' : image.report.status === 'REJECT' ? '需重点复核' : '待确认'}</span> : null}</div>
               <div className={css.designBody}><h4>{plan.name}</h4><span className={css.versionLabel}>{image?.parentImageId ? `修改版 · 版本 ${image.version ?? 2}` : '初始方案'}</span>{image?.files.length ? <span className={css.copyState} data-image-copy-state={copyState?.status}>{copyState?.status === 'completed' ? product?.imageCopies?.[image!.id]?.copy.fieldIssues?.length ? '部分文案待补齐' : '✓ 图文已就绪' : copyState?.status === 'failed' ? '文案未完成' : copyState?.status === 'unknown' ? '文案需核对' : copyState?.status === 'cancelled' ? '文案已停止' : copyState?.status === 'skipped' ? '可按需准备文案' : '图片已保存 · 文案准备中'}</span> : null}{image?.generation.error ? <p className={css.error}>{image.generation.error}</p> : null}<button type="button" className={selected ? css.selectedButton : ''} disabled={!image?.files.length || actionBusy || editor.dirty} onClick={() => { if (image) void action('select', { imageId: image.id }) }}>{selected ? '✓ 当前图片' : image?.parentImageId ? `选择修改版 ${index + 1} · 版本 ${image.version ?? 2}` : `选择方案 ${index + 1}`}</button>
               {image && ['failed', 'cancelled', 'unknown'].includes(image.generation.status) ? <button type="button" disabled={actionBusy} onClick={() => { void retryImage(image) }}>{image.generation.status === 'unknown' ? '确认后重新生成' : '重试这张图'}</button> : null}
               {image?.files[0] && product ? <div className={css.imageActions}><button type="button" onClick={() => openImage(image.id)}>查看大图</button><ImageDownloadLink href={asset(product, image.files[0])} download={previewEntries.find(entry => entry.id === `${image.id}:${image.files[0]}`)?.downloadName}>下载原图</ImageDownloadLink></div> : null}
@@ -427,15 +505,15 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     </div>
     {visited.has('hoop') && <div className={shell.aux} hidden={room !== 'hoop'}>
       {(hoop.warning || resolutionIssue) && <p role="status">{hoop.warning || resolutionIssue}</p>}
-      <HoopStudio {...hoop} openRecord={openRecord.hoop} />
+      <HoopStudio {...hoop} openRecord={openRecord.hoop} onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, hoop: recordId }))} />
     </div>}
     {visited.has('reorder') && <div className={shell.aux} hidden={room !== 'reorder'}>
       {(reorder.warning || resolutionIssue) && <p role="status">{reorder.warning || resolutionIssue}</p>}
-      <ReorderStudio {...reorder} openRecord={openRecord.reorder} />
+      <ReorderStudio {...reorder} openRecord={openRecord.reorder} onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, reorder: recordId }))} />
     </div>}
     {visited.has('charm') && <div className={shell.aux} hidden={room !== 'charm'}>
       {(charm.warning || resolutionIssue) && <p role="status">{charm.warning || resolutionIssue}</p>}
-      <CharmStudio {...charm} openRecord={openRecord.charm} />
+      <CharmStudio {...charm} openRecord={openRecord.charm} onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, charm: recordId }))} />
     </div>}
   </div>
 }

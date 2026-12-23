@@ -159,24 +159,44 @@ try {
   await hoopItem.click({ button: 'right' })
   await capture('绣绷-左侧分组右键')
   await page.keyboard.press('Escape')
-  // 切换至挂饰验证分组完全隔离、数量滑块为 1-4 张，以及右键删除
+  // 切换至挂饰验证分组完全隔离、数量滑块为 1-4 张，以及左栏「新创作」+ 点击标题直接回开成品工作台
   await tab('charm').click()
   await page.locator('[data-creation-history="charm"] button[aria-label="新建分组"]').waitFor()
   assert.equal(await page.locator('[data-creation-history="charm"]').getByText('小黄鸭系列').count(), 0)
   assert.equal(await page.getByLabel('挂饰生成数量', { exact: true }).getAttribute('max'), '4')
-  await page.locator('[data-creation-history="charm"] [data-creation-project]').first().click({ button: 'right' })
+  await page.locator('[data-studio-new="charm"]').click()
+  await button('移除挂饰实物原图').waitFor({ state: 'detached' })
+  const charmItem = page.locator('[data-creation-history="charm"] [data-creation-project]').first()
+  await charmItem.click()
+  await page.locator('[data-charm-actual-size]').waitFor()
+  assert.equal(await charmItem.getAttribute('aria-current'), 'page')
+  assert.equal(await page.locator('[role="dialog"]').count(), 0)
+  await capture('挂饰-左栏点击回开工作台')
+  await charmItem.click({ button: 'right' })
   await capture('挂饰-左侧右键')
   await page.keyboard.press('Escape')
-  // 切换至贴纸排版验证同样拥有左侧分组与右键菜单
+  // 切换至贴纸排版验证左栏「新创作」+ 点击历史标题直接进入双栏工作台（绝不弹大图遮罩），并支持分组与右键菜单
   await tab('reorder').click()
   await page.locator('[data-creation-history="reorder"] button[aria-label="新建分组"]').waitFor()
-  await page.locator('[data-creation-history="reorder"] [data-creation-project]').first().click({ button: 'right' })
+  await page.locator('[data-studio-new="reorder"]').click()
+  await button('选择贴纸图片（可多选）').waitFor()
+  const reorderItem = page.locator('[data-creation-history="reorder"] [data-creation-project]').first()
+  await reorderItem.click()
+  await page.locator('[data-queue-item="1"]').waitFor()
+  await page.locator('[data-reorder-result]').first().waitFor()
+  assert.equal(await reorderItem.getAttribute('aria-current'), 'page')
+  assert.equal(await page.locator('[role="dialog"]').count(), 0)
+  await capture('贴纸-左栏点击回开工作台')
+  await reorderItem.click({ button: 'right' })
   await page.getByRole('menuitem', { name: '删除本次创作', exact: true }).waitFor()
   await page.keyboard.press('Escape')
-  // 回到绣绷点击「新创作」验证重置
+  // 回到绣绷点击「新创作」验证重置，再点左栏标题验证回开
   await tab('hoop').click()
   await page.locator('[data-studio-new="hoop"]').click()
   await page.waitForFunction(() => document.querySelector('[aria-label="绣绷图案描述"]')?.value === '')
+  await page.locator('[data-creation-history="hoop"] [data-creation-project]').first().click()
+  await page.locator('[data-actual-size]').waitFor()
+  assert.equal(await page.locator('[role="dialog"]').count(), 0)
 
   // 响应式 4 档宽度验证 4 个工作台零横向溢出
   const widths = [1280, 1024, 768, 390]

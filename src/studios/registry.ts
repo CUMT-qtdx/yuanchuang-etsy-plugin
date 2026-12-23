@@ -46,7 +46,7 @@ export const STUDIO_MODULES: readonly StudioModuleMeta[] = [
   {
     id: 'reorder',
     label: '贴纸排版',
-    moduleVersion: '3.0.0',
+    moduleVersion: '3.1.0',
     ruleVersion: 'reorder_batch_v3',
     shelfTitle: '贴纸排版记录',
     shelfAriaLabel: '贴纸排版档案',

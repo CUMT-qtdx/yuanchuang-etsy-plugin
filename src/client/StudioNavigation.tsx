@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { CircleDot, Flower2, Gem, Shuffle, Spool } from 'lucide-react'
 import type { CreationGroup } from '../etsy/types.ts'
 import { LOCAL_STUDIO_PREVIEW, PLUGIN_VERSION } from '../protocol.ts'
@@ -6,7 +5,6 @@ import { STUDIO_MODULES, studioModuleMeta, type AuxiliaryWorkroomId, type Workro
 import { AppUpdateButton } from './AppUpdateButton.tsx'
 import type { StudioRecord, Workroom } from './creative-studio.ts'
 import { CreationHistory, type HistoryRecordItem } from './CreationHistory.tsx'
-import { CreationImageViewer } from './CreationImageViewer.tsx'
 import css from './studio-navigation.module.css'
 
 const roomIcons: Record<WorkroomId, typeof Spool> = {
@@ -61,10 +59,9 @@ export function StudioShelf(props: {
   onDeleteGroup: (groupId: string) => Promise<CreationGroup[]>
   onMoveGroup: (id: string, groupId: string) => Promise<void>
 }): React.JSX.Element {
-  const [preview, setPreview] = useState<{ item: StudioRecord; index: number }>()
   const meta = studioModuleMeta(props.kind)
-  const reopenInStudio = props.kind === 'hoop' || props.kind === 'charm'
-  const hasPending = props.items.some(item => item.pending)
+  const pendingItem = props.items.find(item => item.pending)
+  const hasPending = !!pendingItem
 
   const historyItems: HistoryRecordItem[] = props.items.map(item => {
     const time = new Date(item.createdAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
@@ -90,39 +87,31 @@ export function StudioShelf(props: {
     }
     const target = props.items.find(item => item.id === id)
     if (!target) return
-    if (reopenInStudio) {
-      if (!hasPending) props.onOpen(id)
-    } else if (target.images.length > 0) {
-      setPreview({ item: target, index: 0 })
-    }
+    if (pendingItem && target.id !== pendingItem.id) return
+    props.onOpen(id)
   }
 
-  return <>
-    <CreationHistory
-      scope={props.kind}
-      heading={meta.shelfTitle}
-      ariaLabel={meta.shelfAriaLabel}
-      searchPlaceholder="搜索创作名称"
-      emptyText={meta.emptyHint}
-      groupPlaceholder={groupPlaceholders[props.kind]}
-      deleteDescription={item => `将永久清理本组 ${item.imageCount} 张图片及参考图记录。删除后无法撤销。`}
-      items={historyItems}
-      groups={props.groups}
-      selectedId={props.selectedId}
-      disabled={false}
-      newDisabled={hasPending}
-      notice={props.notice}
-      onSelect={handleSelect}
-      onDelete={props.onDelete}
-      onCancel={props.onCancel}
-      onRename={props.onRename}
-      onCreateGroup={props.onCreateGroup}
-      onRenameGroup={props.onRenameGroup}
-      onDeleteGroup={props.onDeleteGroup}
-      onMoveGroup={props.onMoveGroup}
-    />
-    {preview && <CreationImageViewer images={preview.item.images.map((image, i) => ({
-      id: preview.item.id + '-' + i, title: preview.item.title, src: image.url, downloadName: meta.downloadPrefix + '-' + (i + 1),
-    }))} index={preview.index} onIndex={index => setPreview({ ...preview, index })} onClose={() => setPreview(undefined)} />}
-  </>
+  return <CreationHistory
+    scope={props.kind}
+    heading={meta.shelfTitle}
+    ariaLabel={meta.shelfAriaLabel}
+    searchPlaceholder="搜索创作名称"
+    emptyText={meta.emptyHint}
+    groupPlaceholder={groupPlaceholders[props.kind]}
+    deleteDescription={item => `将永久清理本组 ${item.imageCount} 张图片及参考图记录。删除后无法撤销。`}
+    items={historyItems}
+    groups={props.groups}
+    selectedId={props.selectedId}
+    disabled={false}
+    newDisabled={hasPending}
+    notice={props.notice}
+    onSelect={handleSelect}
+    onDelete={props.onDelete}
+    onCancel={props.onCancel}
+    onRename={props.onRename}
+    onCreateGroup={props.onCreateGroup}
+    onRenameGroup={props.onRenameGroup}
+    onDeleteGroup={props.onDeleteGroup}
+    onMoveGroup={props.onMoveGroup}
+  />
 }

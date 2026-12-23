@@ -1,8 +1,8 @@
-// 验证新版智能批量贴纸排版工作台：多图自动识别（整齐网格/不等列平铺 vs 错综叠放 AI）、右上角删除、一一对应输出、无角标开关与无主图/内容图切换。
+// 验证新版智能批量贴纸排版工作台：多图自动识别（整齐网格/不等列平铺 vs 错综叠放 AI）、整批合并为 1 条记录、原地换版式、右上角删除、新创作重置与整组回开。
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createRequire } from 'node:module'
-import { mkdir, readFile } from 'node:fs/promises'
+import { mkdir } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 import { rolldown } from 'rolldown'
@@ -19,18 +19,52 @@ const fixture = `
   import { ReorderStudio } from '../src/client/ReorderStudio.tsx'
   import { downloadImages } from '../src/client/metadata-download.ts'
   window.generations = []
+  window.slotRegenerations = []
   window.openRecord = undefined
-  const records = []
+  window.records = []
   const root = createRoot(document.getElementById('root'))
   const generate = async input => {
     window.generations.push(input)
-    const record = { id:'mock-' + window.generations.length, images:[{url:input.subject, metadata:{status:'cleaned',reason:'已清理常规元数据'}}], subject:input.subject, title:'合图', createdAt:Date.now(), pending:false }
-    records.push(record); window.renderStudio(true)
+    const id = 'mock-batch-' + window.generations.length
+    const batch = input.batch ?? [{ fileName: '合图.png', engine: 'ai', subject: input.subject, layout: input.layout }]
+    const reorderBatch = batch.map((slot, index) => ({
+      index,
+      fileName: slot.fileName,
+      engine: slot.engine,
+      subject: slot.subject,
+      layout: slot.layout,
+      count: slot.count,
+      status: 'completed',
+      phase: 'completed',
+      url: slot.engine === 'ai' ? slot.subject : slot.localResult,
+      metadata: { status: slot.engine === 'ai' ? 'cleaned' : 'unchanged', reason: '已清理常规元数据', removedBlocks: 0, protectedBlocks: 0, format: 'png' },
+    }))
+    const record = {
+      id,
+      title: batch.length > 1 ? '贴纸批量重排 · ' + batch.length + '张' : '贴纸创意排版',
+      createdAt: Date.now(),
+      pending: false,
+      subject: batch[0]?.subject,
+      reorderLayout: batch.find(s => s.engine === 'ai')?.layout,
+      reorderBatch,
+      images: reorderBatch.map(s => ({ url: s.url, metadata: s.metadata })),
+    }
+    window.records = [record, ...window.records]
+    window.renderStudio(true)
     return record
+  }
+  const regenerateSlot = async input => {
+    window.slotRegenerations.push(input)
+    const target = window.records.find(r => r.id === input.id)
+    const updatedBatch = target.reorderBatch.map((s, idx) => idx === input.slotIndex ? { ...s, layout: input.layout } : s)
+    const updated = { ...target, reorderBatch: updatedBatch }
+    window.records = window.records.map(r => r.id === input.id ? updated : r)
+    window.renderStudio(true)
+    return updated
   }
   window.renderStudio = (active = true, openRecord = window.openRecord) => {
     window.openRecord = openRecord
-    root.render(<ReorderStudio active={active} openRecord={openRecord} generate={generate} busy={false} history={records}
+    root.render(<ReorderStudio active={active} openRecord={openRecord} generate={generate} regenerateSlot={regenerateSlot} busy={false} history={window.records}
       download={(url, name) => downloadImages([{url, name}])}
       downloadBatch={items => downloadImages(items)} />)
   }
@@ -46,7 +80,7 @@ const build = await rolldown({
 const { output } = await build.generate({ format: 'iife' })
 await build.close()
 
-test('贴纸批量工作台｜自动分类、一一对应输出、右上角删图、新创作重置与无多余开关', { timeout: 60_000, skip: chromium ? false : '请安装 Playwright 或使用 PLAYWRIGHT_MODULE 指定包目录' }, async () => {
+test('贴纸批量工作台｜整批合为 1 条记录、原地换版式、整组回开、右上角删图与新创作重置', { timeout: 60_000, skip: chromium ? false : '请安装 Playwright 或使用 PLAYWRIGHT_MODULE 指定包目录' }, async () => {
   const browser = await chromium.launch({ channel: 'chrome', headless: true })
   try {
     const context = await browser.newContext({ viewport: { width: 1280, height: 880 }, acceptDownloads: true })
@@ -116,40 +150,50 @@ test('贴纸批量工作台｜自动分类、一一对应输出、右上角删�
     assert.equal(await page.locator('[data-queue-item="3"]').getAttribute('data-queue-mode'), 'ai')
     assert.equal(await page.locator('[data-result-item]').count(), 3)
     assert.equal(await page.getByText('自动清除 1688').count(), 0)
-    // 确认已去掉旧版死板形状按钮，采用自动创意随机排版
     assert.equal(await page.getByRole('group', { name: 'AI 构图方式' }).count(), 0)
     await page.getByText('AI 创意随机排版', { exact: true }).waitFor()
     await screenshot('批量贴纸-3张混合队列')
 
-    // 点击批量运行：仅对未完成的 #3 调用一次 AI，自动抽取非同轮廓的创意版式
+    // 点击批量运行：整批 3 张合并为 1 次提交、1 条左侧记录（含 2 张本机图 + 1 张 AI 图）
     await page.locator('[data-reorder-batch-run]').click()
     await page.waitForFunction(() => document.querySelectorAll('[data-reorder-result]').length === 3)
     assert.equal(await page.evaluate(() => window.generations.length), 1)
-    const firstLayout = await page.evaluate(() => window.generations[0].layout.layout)
+    assert.equal(await page.evaluate(() => window.records.length), 1)
+    assert.equal(await page.evaluate(() => window.generations[0].batch.length), 3)
+    const firstLayout = await page.evaluate(() => window.generations[0].batch[2].layout.layout)
     assert.notEqual(firstLayout, 'follow')
     assert.notEqual(firstLayout, 'circle')
-    assert.equal(await page.evaluate(() => window.generations[0].layout.removeBadges), true)
+    assert.equal(await page.evaluate(() => window.generations[0].batch[2].layout.removeBadges), true)
     await screenshot('批量贴纸-全部3张完成')
 
-    // 点击「换个版式」自动切换为不同创意版式；填写补充要求后切为 auto + notes 最高优先级
+    // 点击「换个版式」：原地更新同组第 3 张（slotIndex=2），记录总数仍为 1 条！
     await page.locator('[data-result-item="3"]').getByRole('button', { name: '换个版式', exact: true }).click()
-    await page.waitForFunction(() => window.generations.length === 2)
-    assert.notEqual(await page.evaluate(() => window.generations[1].layout.layout), firstLayout)
+    await page.waitForFunction(() => window.slotRegenerations.length === 1)
+    assert.equal(await page.evaluate(() => window.records.length), 1)
+    assert.equal(await page.evaluate(() => window.slotRegenerations[0].slotIndex), 2)
+    assert.notEqual(await page.evaluate(() => window.slotRegenerations[0].layout.layout), firstLayout)
     await page.getByLabel('贴纸排版补充要求', { exact: true }).fill('排成银杏叶扇形并换手轻捏')
     await page.locator('[data-result-item="3"]').getByRole('button', { name: '换个版式', exact: true }).click()
-    await page.waitForFunction(() => window.generations.length === 3)
-    assert.equal(await page.evaluate(() => window.generations[2].layout.layout), 'auto')
-    assert.equal(await page.evaluate(() => window.generations[2].layout.notes), '排成银杏叶扇形并换手轻捏')
+    await page.waitForFunction(() => window.slotRegenerations.length === 2)
+    assert.equal(await page.evaluate(() => window.slotRegenerations[1].layout.layout), 'auto')
+    assert.equal(await page.evaluate(() => window.slotRegenerations[1].layout.notes), '排成银杏叶扇形并换手轻捏')
+
+    // 验证左栏「新创作」重置指令立即清空回到上传态
+    await page.evaluate(() => window.renderStudio(true, { id: '' }))
+    await button('选择贴纸图片（可多选）').waitFor()
+    assert.equal(await page.locator('[data-queue-item]').count(), 0)
+
+    // 验证点击左栏 1 条批量记录，一次性还原全部 3 张原图与 3 张结果（绝不弹遮罩、不拆成单张）
+    await page.evaluate(() => window.renderStudio(true, { id: 'mock-batch-1' }))
+    await page.locator('[data-queue-item="3"]').waitFor()
+    assert.equal(await page.locator('[data-queue-item]').count(), 3)
+    assert.equal(await page.locator('[data-reorder-result]').count(), 3)
+    assert.equal(await page.locator('[role="dialog"]').count(), 0)
 
     // 验证右上角 × 删除第 2 张后，剩下 2 张一一对应
     await button('移除第 2 张原图').click()
     assert.equal(await page.locator('[data-queue-item]').count(), 2)
     assert.equal(await page.locator('[data-result-item]').count(), 2)
-
-    // 验证左栏「新创作」重置指令（openRecord = { id: '' }）立即清空回到上传态，绝不卡住
-    await page.evaluate(() => window.renderStudio(true, { id: '' }))
-    await button('选择贴纸图片（可多选）').waitFor()
-    assert.equal(await page.locator('[data-queue-item]').count(), 0)
 
     // 验证窄屏无横向溢出
     await page.setViewportSize({ width: 390, height: 820 })

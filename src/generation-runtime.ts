@@ -17,7 +17,7 @@ import { appendHistory } from './history-store.ts'
 import { prepareGeneratedImage } from './metadata/generated.ts'
 import { GenerationTaskQueue } from './task-queue.ts'
 import { composeFeltPrompt } from './etsy/felt/composer.ts'
-import type { ChannelConfig, GeneratedImage, GenerateRequest, GenerateResult, HistoryEntry, HistoryEntryInput, SubscriptionProvider } from './protocol.ts'
+import type { ChannelConfig, GeneratedImage, GenerateRequest, GenerateResult, GenerationStage, HistoryEntry, HistoryEntryInput, SubscriptionProvider } from './protocol.ts'
 
 /** A channel with its resolved API key (the settings doc holds the key
  *  separately so redacted reads never expose it). */
@@ -35,6 +35,9 @@ export interface HistorySink {
   append(entry: HistoryEntryInput): Promise<HistoryEntry[]>
 }
 
+/** 主机级并发上限：同时覆盖单工作台最多 12 张贴纸批处理或多工作台并行出图。 */
+export const IMAGE_QUEUE_CONCURRENCY = 12
+
 export class ImageGenerationRuntime {
   readonly queue: GenerationTaskQueue
 
@@ -43,16 +46,15 @@ export class ImageGenerationRuntime {
     private readonly history: HistorySink = { append: appendHistory },
     private readonly subscriptions?: SubscriptionManager,
   ) {
-    // Every task runs in parallel up to this small host-wide limit; a
-    // four-model comparison fits within it in a single wave.
-    this.queue = new GenerationTaskQueue((request, signal) => this.run(request, signal), 4, request => {
+    this.queue = new GenerationTaskQueue((request, signal, reportStage) => this.run(request, signal, reportStage), IMAGE_QUEUE_CONCURRENCY, request => {
       const view = this.resolve()
       const channel = view.channels.find(channel => channel.id === request.channelId) ?? view.channels.find(channel => channel.id === view.defaultChannelId) ?? view.channels[0]
       return channel ? imageGenerationBudgetMs(channel) : undefined
     })
   }
 
-  async run(request: GenerateRequest, signal?: AbortSignal): Promise<GenerateResult> {
+  async run(request: GenerateRequest, signal?: AbortSignal, reportStage?: (stage: GenerationStage) => void): Promise<GenerateResult> {
+    reportStage?.('preparing')
     const view = this.resolve()
     const channel = view.channels.find(candidate => candidate.id === request.channelId)
       ?? view.channels.find(candidate => candidate.id === view.defaultChannelId)
@@ -64,10 +66,11 @@ export class ImageGenerationRuntime {
     const visualRules = request.feltContext ? composeFeltPrompt(request.feltContext, request.upstream ?? channel.models.find(model => model.alias === request.model)?.id ?? request.model, channel.auth === 'subscription' ? channel.subscription : undefined) : undefined
     if (visualRules) request = { ...request, prompt: visualRules.prompt, size: visualRules.photography.aspect_ratio }
     const generated = channel.auth === 'subscription' && channel.subscription !== undefined
-      ? { images: await this.generateSubscription(channel.subscription, request, signal) }
-      : await generateImage({ apiUrl: channel.apiUrl, apiKey: channel.apiKey, apiUrlFull: channel.apiUrlFull, protocol: channel.protocol, channelName: channel.name, ...channel.watermark === false ? { watermark: false } : {} } satisfies UpstreamConfig, request, { signal })
+      ? (reportStage?.('generating'), { images: await this.generateSubscription(channel.subscription, request, signal) })
+      : await generateImage({ apiUrl: channel.apiUrl, apiKey: channel.apiKey, apiUrlFull: channel.apiUrlFull, protocol: channel.protocol, channelName: channel.name, ...channel.watermark === false ? { watermark: false } : {} } satisfies UpstreamConfig, request, { signal, onStage: reportStage })
     // 所有创作入口在返回预览、保存历史与发送会话附件前共用同一份结果。
     // 逐张运行，避免多张 4K 图的中间字节副本同时常驻。
+    reportStage?.('finalizing')
     const images: GeneratedImage[] = []
     for (const image of generated.images) images.push((await prepareGeneratedImage(image)).image)
     const result: GenerateResult = { ...generated, images, ...(visualRules ? { visualRules } : {}) }

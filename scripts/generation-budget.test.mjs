@@ -65,12 +65,31 @@ test('手工停止同时取消排队和运行中的任务，晚到结果不会�
   assert.equal(f.counts.generation, 4)
 })
 
-test('真实运行适配器按实际渠道提供覆盖请求与下载的预算', () => {
+test('真实运行适配器按实际渠道提供覆盖请求与下载的预算，并支持 12 路并发', async () => {
   const native = { id: 'native', apiUrl: 'https://native.mock', apiKey: 'mock', protocol: 'gemini-native', models: [] }
   const images = { id: 'images', apiUrl: 'https://images.mock/v1', apiKey: 'mock', protocol: 'images', models: [] }
   const runtime = new ImageGenerationRuntime(() => ({ channels: [images, native], defaultChannelId: 'images' }), { append: async () => [] })
-  assert.equal(runtime.queue.executionBudgetMs({ channelId: 'native' }), 435000)
-  assert.equal(runtime.queue.executionBudgetMs({ channelId: 'images' }), 555000)
-  assert.equal(runtime.queue.executionBudgetMs({}), 555000)
-  assert.equal(imageGenerationBudgetMs({ apiUrl: 'https://native.mock/v1beta/models/gemini-3.1-flash-image:generateContent', protocol: 'auto' }), 435000)
+  assert.equal(runtime.queue.executionBudgetMs({ channelId: 'native' }), 495000)
+  assert.equal(runtime.queue.executionBudgetMs({ channelId: 'images' }), 675000)
+  assert.equal(runtime.queue.executionBudgetMs({}), 675000)
+  assert.equal(imageGenerationBudgetMs({ apiUrl: 'https://native.mock/v1beta/models/gemini-3.1-flash-image:generateContent', protocol: 'auto' }), 495000)
+  // 验证并发上限已提升至 12（单批 4~12 张图同时启动，不再互相排队）
+  let peak = 0, active = 0
+  let release
+  const gate = new Promise(resolve => { release = resolve })
+  runtime.run = async () => {
+    active++
+    peak = Math.max(peak, active)
+    await gate
+    active--
+    return { images: [{ b64: pixel, mime: 'image/png' }] }
+  }
+  const tasks = Array.from({ length: 12 }, (_, i) => runtime.queue.submit({
+    mode: 'text', model: 'mock', prompt: 'p' + i, size: '1:1', quality: '2k', detail: '', n: 1,
+  }))
+  await wait(30)
+  assert.equal(peak, 12, '12 张图应全部同时进入执行而非排队')
+  release()
+  await wait(30)
+  assert.ok(tasks.every(t => runtime.queue.get(t.id)?.status === 'completed'))
 })

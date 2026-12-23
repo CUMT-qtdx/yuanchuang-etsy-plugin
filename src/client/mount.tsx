@@ -198,6 +198,53 @@ export function mountPanel(
     if (target === null) return
     if (target.closest(SIDEBAR_ROW_SELECTOR) !== null) controller.close()
   }
+  // 隔离宿主会话的全局文件拖放遮罩：生图面板激活且拖入目标不在右侧分屏会话区时，
+  // 在到达 document 前拦截并复位宿主 dragend，彻底避免工作台拖图触发「文件或图片拖动到此处即可添加」卡死。
+  const CHAT_PANE_SELECTOR = '[data-slot="conversation"], [data-slot="main.conversation"]'
+  const isFileDrag = (event: DragEvent): boolean => !!event.dataTransfer?.types && Array.from(event.dataTransfer.types).includes('Files')
+  const shouldShieldHostDrop = (event: DragEvent): boolean => {
+    if (!controller.getSnapshot().panelOpen || !isFileDrag(event)) return false
+    const target = event.target instanceof Element ? event.target : null
+    if (target?.closest(PANEL_VIEW_SELECTOR)) return true
+    if (target?.closest(CHAT_PANE_SELECTOR)) return false
+    return true
+  }
+  const dismissHostOverlay = (): void => {
+    window.dispatchEvent(new Event('dragend'))
+  }
+  const onDocDragEnterCapture = (event: DragEvent): void => {
+    if (shouldShieldHostDrop(event)) dismissHostOverlay()
+  }
+  const onDocDropCapture = (event: DragEvent): void => {
+    if (shouldShieldHostDrop(event)) dismissHostOverlay()
+  }
+  const onRootDragEnter = (event: DragEvent): void => {
+    if (!shouldShieldHostDrop(event)) return
+    event.stopPropagation()
+    dismissHostOverlay()
+  }
+  const onRootDragOver = (event: DragEvent): void => {
+    if (!shouldShieldHostDrop(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+  }
+  const onRootDragLeave = (event: DragEvent): void => {
+    if (!shouldShieldHostDrop(event)) return
+    event.stopPropagation()
+  }
+  const onRootDrop = (event: DragEvent): void => {
+    if (!shouldShieldHostDrop(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    dismissHostOverlay()
+  }
+  const rootEl = document.documentElement
+  document.addEventListener('dragenter', onDocDragEnterCapture, true)
+  document.addEventListener('drop', onDocDropCapture, true)
+  rootEl.addEventListener('dragenter', onRootDragEnter)
+  rootEl.addEventListener('dragover', onRootDragOver)
+  rootEl.addEventListener('dragleave', onRootDragLeave)
+  rootEl.addEventListener('drop', onRootDrop)
   document.addEventListener('click', onClickSidebarRow, true)
   document.addEventListener(ACTIVATE_EVENT, onOtherActivate)
   const unsubscribe = controller.subscribe(applyActive)
@@ -205,6 +252,12 @@ export function mountPanel(
   ensure()
 
   return () => {
+    document.removeEventListener('dragenter', onDocDragEnterCapture, true)
+    document.removeEventListener('drop', onDocDropCapture, true)
+    rootEl.removeEventListener('dragenter', onRootDragEnter)
+    rootEl.removeEventListener('dragover', onRootDragOver)
+    rootEl.removeEventListener('dragleave', onRootDragLeave)
+    rootEl.removeEventListener('drop', onRootDrop)
     document.removeEventListener('click', onClickSidebarRow, true)
     document.removeEventListener(ACTIVATE_EVENT, onOtherActivate)
     waitObserver.disconnect()

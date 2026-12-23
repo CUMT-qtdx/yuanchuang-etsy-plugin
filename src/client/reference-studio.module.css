@@ -139,7 +139,7 @@
   .feltFrame .stage,.feltFrame .rail,.feltFrame .rail .controls {overflow:visible}
   .feltFrame .stage {display:contents}
   .feltFrame .rail {order:-1}
-  .feltFrame .referenceBox,.feltFrame .stage>.error,.feltFrame .stage>.progress {order:-2}
+  .feltFrame .referenceBox,.feltFrame .stage>.error,.feltFrame .stage>.progress,.feltFrame .stage>.progressBanner {order:-2}
   .feltFrame .grid {grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr))}
   .sharedControls .modelFields {grid-template-columns:minmax(0,1fr)}
   .sharedControls .modelPanel summary span {display:block;font-size:11px;line-height:1.4}

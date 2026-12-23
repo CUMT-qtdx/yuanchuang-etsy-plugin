@@ -10,6 +10,7 @@ import {
 import { BowSwatch, FabricSwatch, HoopPreview } from '../etsy/hoop/preview.tsx'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
 import { CreationImageViewer } from './CreationImageViewer.tsx'
+import { StudioProgressBar, stageToProgressPhase } from './StudioProgressBar.tsx'
 import type { CreativeStudioProps } from './creative-studio.ts'
 import { copyImageUrl } from './image-clipboard.ts'
 import css from './hoop-studio.module.css'
@@ -102,15 +103,19 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   const opened = useRef<{ id: string }>()
   const material = hoopMaterials(settings), latest = props.history[0]
   const record = selected === newDesign ? undefined : props.history.find(item => item.id === selected) ?? (finished?.id === selected ? finished : latest)
-  const pic = record?.images[index]
+  const pic = record?.images[index] ?? record?.images[0]
   const displayedUrl = compareBefore && beforeUrl ? beforeUrl : pic?.url
   const [dimensions, setDimensions] = useState<{ url: string; width: number; height: number }>()
   const actual = dimensions && displayedUrl === dimensions.url ? dimensions : undefined
-  const pending = props.history.some(item => item.pending) || submitting || revising
+  const pendingRecord = props.history.find(item => item.pending)
+  const pending = !!pendingRecord || submitting || revising
+  const livePhase = pendingRecord?.progress ? stageToProgressPhase(pendingRecord.progress.phase) : 'submitted'
+  const liveTotal = pendingRecord?.progress?.total ?? (revising ? 1 : settings.count)
+  const liveDone = pendingRecord?.progress?.done ?? 0
   const busy = props.busy || submitting || revising || reading
   const canSubmit = !!(refs.subject || settings.notes.trim()) && !busy && !pending
   const canRevise = !!pic && !!reviseText.trim() && !busy && !pending
-  const usingSample = showSample || !pic
+  const usingSample = showSample || !pic || !record
   const previews = record?.images.map((image, i) => ({
     id: record.id + '_' + i, src: image.url, title: record.title + ' · ' + (i + 1), downloadName: `绣绷-${record.id}-${i + 1}`,
   })) ?? []
@@ -120,6 +125,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
     setLightbox(false); setSelected(item.id); setSettings(normalizeHoopSettings({ ...item.settings, ratio: '1:1' }))
     setRefs({ subject: item.subject, craft: item.craft }); setIndex(0); setShowSample(false); setError('')
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
+    props.onSelectRecord?.(item.id)
   }
   useEffect(() => {
     if (props.active && !props.openRecord && latest && !touched.current) reuse(latest)
@@ -236,6 +242,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
     setLightbox(false); setSelected(newDesign); setFinished(undefined)
     setSettings(defaultHoopSettings); setRefs({}); setError(''); setShowSample(true); setIndex(0)
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
+    props.onSelectRecord?.('')
   }
   const selectHistory = (id: string): void => {
     const item = props.history.find(entry => entry.id === id)
@@ -338,18 +345,51 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
                 </button>
               )}
               {!usingSample && <button type="button" onClick={() => setLightbox(true)} className={css.textButton}><Expand size={14}/>看大图</button>}
-              {usingSample && <small>实时空模预览</small>}
+              {usingSample && <small>{pending && !pic ? '正在生成绣绷' : '实时空模预览'}</small>}
             </div>
           </div>
 
-          {usingSample ? <div className={css.sample} data-scene={settings.scene}><Sample settings={settings}/></div>
-            : <button type="button" className={css.result} onClick={() => setLightbox(true)} aria-label="预览绣绷成品大图">
-              <img key={displayedUrl} src={displayedUrl} alt={record.title + '，第 ' + (index + 1) + ' 张'}
-                onLoad={event => setDimensions({ url: displayedUrl!, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
-              {compareBefore && beforeUrl && <span className={css.compareBadge}>修改前原图</span>}
-            </button>}
+          {pending && !pic ? (
+            <div className={css.progressStage}>
+              <StudioProgressBar
+                mode="direct"
+                variant="card"
+                phase={livePhase}
+                runKey={pendingRecord?.id ?? `hoop-submit-${operation.current}`}
+                startedAt={pendingRecord?.progress?.startedAt}
+                badge={liveTotal > 1 ? `已完成 ${liveDone} / ${liveTotal} 张` : `${material.shape.label} · ${material.style.label}`}
+                model={pendingRecord?.progress?.model}
+                done={liveDone}
+                total={liveTotal}
+                stages={pendingRecord?.progress?.stages}
+              />
+            </div>
+          ) : usingSample || !record ? <div className={css.sample} data-scene={settings.scene}><Sample settings={settings}/></div>
+            : <>
+              {pending && (
+                <div className={css.progressBanner}>
+                  <StudioProgressBar
+                    mode="direct"
+                    variant="banner"
+                    phase={livePhase}
+                    runKey={pendingRecord?.id ?? `hoop-revise-${operation.current}`}
+                    startedAt={pendingRecord?.progress?.startedAt}
+                    badge={revising ? '局部精修' : `已完成 ${liveDone} / ${liveTotal} 张`}
+                    model={pendingRecord?.progress?.model}
+                    done={liveDone}
+                    total={liveTotal}
+                    stages={pendingRecord?.progress?.stages}
+                  />
+                </div>
+              )}
+              <button type="button" className={css.result} onClick={() => setLightbox(true)} aria-label="预览绣绷成品大图">
+                <img key={displayedUrl} src={displayedUrl} alt={record.title + '，第 ' + (index + 1) + ' 张'}
+                  onLoad={event => setDimensions({ url: displayedUrl!, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
+                {compareBefore && beforeUrl && <span className={css.compareBadge}>修改前原图</span>}
+              </button>
+            </>}
 
-          {usingSample ? (
+          {usingSample || !record || !pic ? (
             <div className={css.pills}>
               <span>{material.shape.label}</span>
               <span>{fabricNum}号 {material.fabric.label}</span>

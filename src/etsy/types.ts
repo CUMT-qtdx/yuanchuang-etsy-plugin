@@ -44,6 +44,7 @@ export interface ProductFacts {
 }
 export interface Stage {
   status: StageStatus
+  phase?: import('../protocol.ts').GenerationStage
   attempts: number
   error?: string
   startedAt?: number
@@ -173,6 +174,7 @@ export interface EtsyProduct {
 }
 export interface ProductStart {
   creative?: import('./creative.ts').CreativeJob
+  reorderBatch?: import('./creative.ts').ReorderBatchSlotInput[]
   photography?: PhotographySettings
   requestKey: string
   facts: ProductFacts

@@ -8,7 +8,7 @@
  * it directly.
  */
 
-import { isChatCompletionsUrl, isGeminiNativeUrl, resolveChannelProtocol, type ChannelProtocolPreference, type GeneratedImage, type GenerateRequest, type GenerateResult } from './protocol.ts'
+import { isChatCompletionsUrl, isGeminiNativeUrl, resolveChannelProtocol, type ChannelProtocolPreference, type GeneratedImage, type GenerateRequest, type GenerateResult, type GenerationStage } from './protocol.ts'
 import { detectImageMime } from './image-format.ts'
 import { MAX_PRODUCT_IMAGE_BYTES } from './image-limits.ts'
 import { modelFamily, promptCharLimit } from './model-catalog.ts'
@@ -45,10 +45,10 @@ export class ImageGenError extends Error {
 /** Total budget for the upstream generation call (image models are slow). */
 const UPSTREAM_TIMEOUT_MS = 240_000
 
-/** Budget for downloading one result image URL. */
-const IMAGE_FETCH_TIMEOUT_MS = 60_000
+/** Budget for downloading one result image URL (up to 3 safe GET attempts). */
+const IMAGE_FETCH_TIMEOUT_MS = 180_000
 const GEMINI_NATIVE_TIMEOUT_MS = 300_000
-const GEMINI_NATIVE_IMAGE_FETCH_TIMEOUT_MS = 120_000
+const GEMINI_NATIVE_IMAGE_FETCH_TIMEOUT_MS = 180_000
 
 /** 外层守护预算覆盖内部生成、异步查询及结果下载，留出归档时间；排队不占用此预算。 */
 export function imageGenerationBudgetMs(upstream: Pick<UpstreamConfig, 'apiUrl' | 'protocol'>): number {
@@ -517,7 +517,18 @@ async function normalizeItem(
       throw failure
     }
     // Budget stays armed through the body read so a stalled download cannot hang the task.
-    const buffer = Buffer.from(await response.arrayBuffer())
+    let buffer: Buffer
+    try {
+      buffer = Buffer.from(await response.arrayBuffer())
+    } catch (error) {
+      const failure = isBudgetTimeout(error)
+        ? new ImageGenError('failed to fetch the generated image url: The operation timed out.', 'image-fetch-timeout')
+        : signal?.aborted === true
+          ? new ImageGenError('任务已取消', 'cancelled')
+          : new ImageGenError(`failed to fetch the generated image url: ${error instanceof Error ? error.message : String(error)}`)
+      recordFailure(resultContext, failure)
+      throw failure
+    }
     const contentType = response.headers.get('content-type')
     const mime = detectImageMime(buffer)
       ?? (contentType !== null && contentType !== ''
@@ -529,24 +540,44 @@ async function normalizeItem(
   }
 }
 
-// 贴纸图较大。只重读原链接，避免模型已出图后因下载中断而重复计费。
-async function downloadStickerResult(item: Record<string, unknown>, upstream: UpstreamConfig, signal?: AbortSignal) {
+// 对模型已返回的成图链接做安全重试（仅重取原图链接，绝不重新提交付费生图）；
+// 覆盖全部协议与四工作台，避免单次图床流传输卡住直接抛出原始英文 TimeoutError。
+async function fetchResultImage(
+  item: Record<string, unknown>,
+  upstream: UpstreamConfig,
+  signal?: AbortSignal,
+  options: { totalTimeoutMs?: number; errorCode?: string } = {},
+) {
   if (typeof item.url !== 'string' || item.url.startsWith('data:')) return normalizeItem(item, upstream, signal)
-  const deadline = Date.now() + GEMINI_NATIVE_IMAGE_FETCH_TIMEOUT_MS
-  for (let attempt = 0; attempt < 3; attempt++) {
+  const totalBudget = options.totalTimeoutMs ?? IMAGE_FETCH_TIMEOUT_MS
+  const deadline = Date.now() + totalBudget
+  const budgets = [65_000, 60_000, 55_000]
+  let lastReason = '网络连接中断'
+  for (let attempt = 0; attempt < budgets.length; attempt++) {
     signal?.throwIfAborted()
     const remaining = deadline - Date.now()
     if (remaining < 1) break
     try {
-      return await normalizeItem(item, upstream, signal, Math.min(remaining, [35000, 40000, 45000][attempt]))
+      return await normalizeItem(item, upstream, signal, Math.min(remaining, budgets[attempt]!))
     } catch (error) {
       if (signal?.aborted) throw error
-      const status = Number(/HTTP (\d{3})/.exec(error instanceof Error ? error.message : '')?.[1])
+      const msg = error instanceof Error ? error.message : String(error)
+      const status = Number(/HTTP (\d{3})/.exec(msg)?.[1])
+      if (status) {
+        lastReason = status === 403 || status === 410 ? `链接已失效或拒绝访问 HTTP ${status}` : `图床返回 HTTP ${status}`
+      } else if (isBudgetTimeout(error) || /timed out|TimeoutError|abort/i.test(msg)) {
+        lastReason = '图床拉取超时'
+      } else {
+        lastReason = '图床连接中断'
+      }
       if (status && status !== 408 && status !== 429 && status < 500) break
-      if (attempt < 2 && Date.now() + 1200 < deadline) await waitForPoll(500 * (attempt + 1), signal)
+      if (attempt < budgets.length - 1 && Date.now() + 1200 < deadline) await waitForPoll(500 * (attempt + 1), signal)
     }
   }
-  throw new ImageGenError('模型已返回图片链接，但原链接下载失败。任务可能已计费，未重新提交生图。', 'sticker-download-failed')
+  throw new ImageGenError(
+    `模型已返回图片链接，但原链接下载失败（${lastReason}）。任务可能已计费，未重新提交生图。`,
+    options.errorCode ?? 'image-download-failed',
+  )
 }
 
 /** Expand a provider image item whose URL may be a string or an array. */
@@ -882,6 +913,7 @@ async function requestOneImage(
   request: GenerateRequest,
   params: ReturnType<typeof effectiveParams>,
   signal?: AbortSignal,
+  onStage?: (stage: GenerationStage) => void,
 ): Promise<GeneratedImage[]> {
   const modelScope = isModelScopeInference(baseUrl)
   const headers: Record<string, string> = {
@@ -988,6 +1020,7 @@ async function requestOneImage(
       : '/images/generations'
     const requestUrl = endpointUrl(upstream, baseUrl, endpoint)
     const context = attemptContext(upstream, request, 'generate', requestUrl, 'POST', body, Date.now())
+    onStage?.('generating')
     try {
       response = await fetch(requestUrl, {
         method: 'POST',
@@ -1055,7 +1088,8 @@ async function requestOneImage(
       const taskBaseUrl = modelScopeTaskBaseUrl(baseUrl, upstream.apiUrlFull === true)
       const taskItems = await pollAsyncTask(taskBaseUrl, upstream, modelScopeTaskId, signal, true)
       if (taskItems.length === 0) throw new ImageGenError('魔搭异步任务已完成，但没有图片结果', 'upstream-empty')
-      return Promise.all(taskItems.flatMap(imageItemsOf).map(item => normalizeItem(item, upstream, signal)))
+      onStage?.('fetching')
+      return Promise.all(taskItems.flatMap(imageItemsOf).map(item => fetchResultImage(item, upstream, signal, { errorCode: request.retryStickerDownload ? 'sticker-download-failed' : 'image-download-failed' })))
     }
     const data = dataRecordsOf(record)
     if (data === undefined) {
@@ -1068,9 +1102,11 @@ async function requestOneImage(
     if (asyncEntries.length > 0) {
       const asyncRecords = (await Promise.all(asyncEntries.map(entry => pollAsyncTask(baseUrl, upstream, entry.task_id as string, signal)))).flat()
       if (asyncRecords.length === 0) throw new ImageGenError('上游异步任务完成但没有图片结果', 'upstream-empty')
-      return Promise.all(asyncRecords.flatMap(imageItemsOf).map(item => normalizeItem(item, upstream, signal)))
+      onStage?.('fetching')
+      return Promise.all(asyncRecords.flatMap(imageItemsOf).map(item => fetchResultImage(item, upstream, signal, { errorCode: request.retryStickerDownload ? 'sticker-download-failed' : 'image-download-failed' })))
     }
-    return Promise.all(data.flatMap(imageItemsOf).map(item => normalizeItem(item, upstream, signal)))
+    onStage?.('fetching')
+    return Promise.all(data.flatMap(imageItemsOf).map(item => fetchResultImage(item, upstream, signal, { errorCode: request.retryStickerDownload ? 'sticker-download-failed' : 'image-download-failed' })))
   } finally {
     budget.dispose()
   }
@@ -1194,7 +1230,7 @@ async function generateQwenImage(
     throw new ImageGenError('上游响应缺少图片内容', 'upstream-empty')
   }
   const images = await Promise.all(urls.map(async url => {
-    const normalized = await normalizeItem({ url }, upstream)
+    const normalized = await fetchResultImage({ url }, upstream, options.signal)
     return { b64: normalized.b64, mime: normalized.mime }
   }))
   return { images }
@@ -1330,7 +1366,7 @@ async function generateMiniMaxImage(
       return { b64, mime: detectImageMime(Buffer.from(b64, 'base64')) ?? 'image/jpeg' }
     })
     for (const url of urls) {
-      const normalized = await normalizeItem({ url }, upstream, options.signal)
+      const normalized = await fetchResultImage({ url }, upstream, options.signal)
       images.push({ b64: normalized.b64, mime: normalized.mime })
     }
     return { images }
@@ -1353,7 +1389,13 @@ function geminiEndpointUrl(upstream: UpstreamConfig, baseUrl: string, model: str
 }
 
 /** 原生请求与结果解析独立于 Images/Chat；不自动重试可能计费的生成。 */
-async function generateGeminiNative(upstream: UpstreamConfig, baseUrl: string, request: GenerateRequest, signal?: AbortSignal): Promise<GenerateResult> {
+async function generateGeminiNative(
+  upstream: UpstreamConfig,
+  baseUrl: string,
+  request: GenerateRequest,
+  signal?: AbortSignal,
+  onStage?: (stage: GenerationStage) => void,
+): Promise<GenerateResult> {
   const model = wireModel(request)
   const parts: Array<Record<string, unknown>> = [{ text: request.prompt }]
   if (request.mode === 'edit') {
@@ -1385,6 +1427,7 @@ async function generateGeminiNative(upstream: UpstreamConfig, baseUrl: string, r
   let response: Response | undefined
   let text = ''
   let records: Array<Record<string, unknown>> = []
+  onStage?.('generating')
   try {
     response = await fetch(url, { method: 'POST', headers: { 'x-goog-api-key': upstream.apiKey.trim(), 'content-type': 'application/json', accept: 'application/json' }, body, signal: budget.signal })
     text = await response.text()
@@ -1424,10 +1467,12 @@ async function generateGeminiNative(upstream: UpstreamConfig, baseUrl: string, r
     recordFailure(context, failure, { status: response?.status, bodyExcerpt: text })
     throw failure
   } finally { budget.dispose() }
-  // 图片链接保留完整签名；下载沿用既有同源鉴权保护，第三方地址不携带 Key。
-  return { images: await Promise.all(records.map(item => request.retryStickerDownload
-    ? downloadStickerResult(item, upstream, signal)
-    : normalizeItem(item, upstream, signal, GEMINI_NATIVE_IMAGE_FETCH_TIMEOUT_MS))) }
+  // 图片链接保留完整签名；下载沿用既有同源鉴权保护，第三方地址不携带 Key，并统一做安全下载重试。
+  onStage?.('fetching')
+  return { images: await Promise.all(records.map(item => fetchResultImage(item, upstream, signal, {
+    totalTimeoutMs: GEMINI_NATIVE_IMAGE_FETCH_TIMEOUT_MS,
+    errorCode: request.retryStickerDownload ? 'sticker-download-failed' : 'image-download-failed',
+  }))) }
 }
 
 /** Resolve the exact Chat Completions endpoint for a channel. */
@@ -1443,6 +1488,7 @@ async function requestOneChatImage(
   baseUrl: string,
   request: GenerateRequest,
   signal?: AbortSignal,
+  onStage?: (stage: GenerationStage) => void,
 ): Promise<GeneratedImage[]> {
   const content = request.mode === 'edit'
     ? [
@@ -1463,6 +1509,7 @@ async function requestOneChatImage(
       stream: false,
     })
     const context = attemptContext(upstream, request, 'chat', requestUrl, 'POST', requestBody, Date.now())
+    onStage?.('generating')
     try {
       response = await fetch(requestUrl, {
         method: 'POST',
@@ -1518,7 +1565,8 @@ async function requestOneChatImage(
       recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
       throw failure
     }
-    return await Promise.all(items.map(item => normalizeItem(item, upstream, signal)))
+    onStage?.('fetching')
+    return await Promise.all(items.map(item => fetchResultImage(item, upstream, signal, { errorCode: request.retryStickerDownload ? 'sticker-download-failed' : 'image-download-failed' })))
   } finally {
     budget.dispose()
   }
@@ -1530,10 +1578,11 @@ async function generateChatCompletionImages(
   baseUrl: string,
   request: GenerateRequest,
   signal?: AbortSignal,
+  onStage?: (stage: GenerationStage) => void,
 ): Promise<GeneratedImage[]> {
   const count = effectiveCount(request)
   const batches = await Promise.all(
-    Array.from({ length: count }, () => requestOneChatImage(upstream, baseUrl, request, signal)),
+    Array.from({ length: count }, () => requestOneChatImage(upstream, baseUrl, request, signal, onStage)),
   )
   return batches.flat()
 }
@@ -1544,14 +1593,18 @@ async function generateChatCompletionImages(
  * parameter is never sent, because Responses-API-based gateways reject it as
  * `tools[0].n`), then the results are flattened in order.
  */
-export async function generateImage(upstream: UpstreamConfig, request: GenerateRequest, options: { signal?: AbortSignal } = {}): Promise<GenerateResult> {
+export async function generateImage(
+  upstream: UpstreamConfig,
+  request: GenerateRequest,
+  options: { signal?: AbortSignal; onStage?: (stage: GenerationStage) => void } = {},
+): Promise<GenerateResult> {
   const configuredBaseUrl = upstream.apiUrl.trim().replace(/\/+$/, '')
   const baseUrl = normalizeModelScopeBaseUrl(configuredBaseUrl, upstream.apiUrlFull === true)
   if (baseUrl === '') throw new ImageGenError('api_url 未配置：请先在「设置 → 生图配置」中填写', 'config-missing')
   if (upstream.apiKey.trim() === '') throw new ImageGenError('api_key 未配置：请先在「设置 → 生图配置」中填写', 'config-missing')
-  if (resolveChannelProtocol(baseUrl, upstream.protocol) === 'gemini-native') return generateGeminiNative(upstream, baseUrl, request, options.signal)
+  if (resolveChannelProtocol(baseUrl, upstream.protocol) === 'gemini-native') return generateGeminiNative(upstream, baseUrl, request, options.signal, options.onStage)
   if (resolveChannelProtocol(baseUrl, upstream.protocol) === 'chat-completions') {
-    return { images: await generateChatCompletionImages(upstream, baseUrl, request, options.signal) }
+    return { images: await generateChatCompletionImages(upstream, baseUrl, request, options.signal, options.onStage) }
   }
   // A complete URL is an explicit escape hatch to the exact provider endpoint:
   // use the generic OpenAI-compatible request shape instead of native family
@@ -1559,8 +1612,14 @@ export async function generateImage(upstream: UpstreamConfig, request: GenerateR
   if (upstream.apiUrlFull !== true) {
     // ModelScope exposes Qwen models through the OpenAI-compatible image API,
     // not DashScope's native multimodal-generation contract.
-    if (!isModelScopeInference(baseUrl) && isQwenImage(wireModel(request))) return generateQwenImage(baseUrl, upstream, request, options)
-    if (isMiniMaxImage(wireModel(request))) return generateMiniMaxImage(baseUrl, upstream, request, options)
+    if (!isModelScopeInference(baseUrl) && isQwenImage(wireModel(request))) {
+      options.onStage?.('generating')
+      return generateQwenImage(baseUrl, upstream, request, options)
+    }
+    if (isMiniMaxImage(wireModel(request))) {
+      options.onStage?.('generating')
+      return generateMiniMaxImage(baseUrl, upstream, request, options)
+    }
     if (request.mode === 'edit' && isZhipuImage(wireModel(request))) {
       throw new ImageGenError('智谱 GLM-Image 当前仅支持文生图，请切换到文生图模式或选择支持图生图的模型', 'edit-unsupported')
     }
@@ -1568,7 +1627,7 @@ export async function generateImage(upstream: UpstreamConfig, request: GenerateR
   const params = effectiveParams(request, upstream)
   const count = effectiveCount(request)
   const batches = await Promise.all(
-    Array.from({ length: count }, () => requestOneImage(baseUrl, upstream, request, params, options.signal)),
+    Array.from({ length: count }, () => requestOneImage(baseUrl, upstream, request, params, options.signal, options.onStage)),
   )
   return { images: batches.flat() }
 }

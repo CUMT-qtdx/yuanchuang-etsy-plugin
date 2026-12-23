@@ -181,6 +181,7 @@
 .studio .downloadBtn {height: 33px; padding: 0 13px; font-size: 12.5px; background: var(--r-solid); border-color: var(--r-solid); color: #fff; font-weight: 600}
 .studio .downloadBtn:hover:not(:disabled) {background: #184e44; border-color: #184e44; color: #fff}
 
+.batchBanner {padding: 12px 13px 0}
 .singleGrid {padding: 13px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px}
 .resultGrid {padding: 13px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px}
 .resultItem {border: 1px solid var(--r-stroke); border-radius: 12px; background: var(--r-paper); overflow: hidden; display: flex; flex-direction: column}
@@ -192,12 +193,19 @@
 .studio .chipBtn[aria-pressed=true] {background: var(--r-solid); border-color: var(--r-solid); color: #fff}
 
 .stageSingle, .stageTile {
-  position: relative; display: grid; place-items: center; padding: 10px;
+  position: relative; flex: 1; display: grid; place-items: center; padding: 10px;
   background: radial-gradient(var(--r-stroke) .65px, transparent .75px) 0 0 / 13px 13px, var(--r-light);
   overflow: hidden;
 }
 .stageSingle {height: clamp(320px, min(52vh, 50cqi), 540px)}
-.stageTile {aspect-ratio: 1; min-height: 210px}
+.stageSingleBusy {height: auto; min-height: clamp(320px, min(48vh, 48cqi), 520px); overflow: visible}
+.stageTile {aspect-ratio: 1; min-height: 220px}
+.stageTileBusy {aspect-ratio: auto; height: auto; min-height: 220px; overflow: visible}
+.progressStage {width: 100%; height: 100%; display: flex}
+.variantThumbs {display: flex; align-items: center; gap: 6px; padding: 8px 10px 0; overflow-x: auto}
+.studio .variantThumbs button {width: 44px; height: 44px; padding: 2px; flex-shrink: 0; border-radius: 7px; overflow: hidden}
+.studio .variantThumbs button[aria-pressed=true] {border-color: var(--r-green); box-shadow: 0 0 0 1px var(--r-green)}
+.variantThumbs img {width: 100%; height: 100%; object-fit: cover; border-radius: 5px}
 .studio .result {position: relative; display: block; width: 100%; height: 100%; border: 0; padding: 0; background: none; cursor: zoom-in; border-radius: 0}
 .studio .result:hover:not(:disabled) {background: none}
 .studio .result img {display: block; width: 100%; height: 100%; object-fit: contain; user-select: none}
@@ -221,8 +229,10 @@
   .layout {grid-template-columns: minmax(0, 1fr)}
   .card {position: static}
 }
-@container reorder (max-width: 560px) {
+@container reorder (max-width: 780px) {
   .resultGrid {grid-template-columns: minmax(0, 1fr)}
+}
+@container reorder (max-width: 560px) {
   .empty {min-height: 360px}
   .art img {width: 72px}
 }

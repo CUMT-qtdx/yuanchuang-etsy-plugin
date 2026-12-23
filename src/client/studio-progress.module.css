@@ -1,0 +1,448 @@
+.card, .banner, .tileCard {
+  --sp-green: #216557;
+  --sp-green-mid: #2f8572;
+  --sp-green-bright: #49b398;
+  --sp-surface: var(--dsw-alias-bg-layer-1, #ffffff);
+  --sp-ink: var(--dsw-alias-label-primary, #1f3932);
+  --sp-muted: var(--dsw-alias-label-secondary, #62756f);
+  --sp-line: color-mix(in srgb, var(--sp-green) 16%, var(--sp-surface));
+  position: relative;
+  overflow-x: hidden;
+  overflow-y: visible;
+  border-radius: 14px;
+  border: 1px solid var(--sp-line);
+  background:
+    radial-gradient(95% 80% at 8% 0%, color-mix(in srgb, var(--sp-green-bright) 14%, transparent), transparent 62%),
+    radial-gradient(80% 70% at 96% 100%, color-mix(in srgb, var(--sp-green) 8%, transparent), transparent 60%),
+    linear-gradient(160deg, color-mix(in srgb, var(--sp-surface) 98%, #f1f8f5), color-mix(in srgb, var(--sp-green) 4%, var(--sp-surface)));
+  color: var(--sp-ink);
+  box-shadow: 0 10px 28px color-mix(in srgb, var(--sp-green) 9%, transparent);
+  box-sizing: border-box;
+  text-align: left;
+  width: 100%;
+  min-width: 0;
+  container-type: inline-size;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  justify-content: safe center;
+  gap: clamp(14px, 2.6cqi, 24px);
+  height: 100%;
+  min-height: 210px;
+  padding: clamp(18px, 4cqi, 40px) clamp(16px, 5cqi, 44px);
+}
+
+.tileCard {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  text-align: center;
+  gap: 12px;
+  height: 100%;
+  min-height: 190px;
+  padding: 20px 18px;
+  box-shadow: 0 4px 14px color-mix(in srgb, var(--sp-green) 7%, transparent);
+}
+
+.tileTitleRow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 100%;
+}
+
+.tileTitle {
+  font-size: 14.5px;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--sp-ink);
+}
+
+.tileTrackRow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  max-width: 260px;
+}
+
+.tileTrackRow .trackWrap {
+  flex: 1;
+  height: 8px;
+}
+
+.tilePercent {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--sp-green);
+  font-variant-numeric: tabular-nums;
+  flex: none;
+}
+
+.tileMeta {
+  font-size: 12px;
+  color: var(--sp-muted);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.banner {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px 18px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.titleWrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pulse {
+  position: relative;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: var(--sp-green-bright);
+  flex: none;
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--sp-green-bright) 26%, transparent);
+}
+
+.pulse::after {
+  content: '';
+  position: absolute;
+  inset: -4px;
+  border-radius: 50%;
+  border: 2px solid var(--sp-green-bright);
+  opacity: 0;
+  animation: sp-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+}
+
+.doneDot {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--sp-green);
+  color: #fff;
+  flex: none;
+}
+
+.title {
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: -0.15px;
+  color: var(--sp-ink);
+  overflow-wrap: anywhere;
+}
+
+.banner .title {
+  font-size: 14.5px;
+}
+
+.pill {
+  font-size: 11.5px;
+  font-weight: 650;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sp-green) 12%, var(--sp-surface));
+  color: var(--sp-green);
+  white-space: nowrap;
+}
+
+.stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.percent {
+  font-size: 20px;
+  font-weight: 750;
+  color: var(--sp-green);
+  letter-spacing: -0.4px;
+  line-height: 1;
+}
+
+.banner .percent {
+  font-size: 16px;
+}
+
+.elapsed {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--sp-muted);
+  padding: 3px 8px;
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--sp-ink) 6%, transparent);
+}
+
+.stats .stopBtn {
+  border: 1px solid color-mix(in srgb, var(--sp-ink) 18%, transparent);
+  background: var(--sp-surface);
+  color: var(--sp-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 4px 11px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.stats .stopBtn:hover {
+  background: color-mix(in srgb, #c5483b 10%, var(--sp-surface));
+  border-color: color-mix(in srgb, #c5483b 35%, transparent);
+  color: #b2372b;
+}
+
+.trackWrap {
+  position: relative;
+  height: 11px;
+  width: 100%;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sp-green) 13%, var(--sp-surface));
+  box-shadow: inset 0 1px 2px color-mix(in srgb, var(--sp-ink) 9%, transparent);
+  overflow: hidden;
+}
+
+.banner .trackWrap {
+  height: 9px;
+}
+
+.fill {
+  position: relative;
+  height: 100%;
+  min-width: 14px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--sp-green) 0%, var(--sp-green-mid) 58%, var(--sp-green-bright) 100%);
+  transition: width 460ms cubic-bezier(0.22, 1, 0.36, 1);
+  overflow: hidden;
+}
+
+.fill[data-active='true']::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    110deg,
+    transparent 0%,
+    rgba(255, 255, 255, 0.08) 32%,
+    rgba(255, 255, 255, 0.45) 50%,
+    rgba(255, 255, 255, 0.08) 68%,
+    transparent 100%
+  );
+  transform: translateX(-100%);
+  animation: sp-shimmer 1.85s ease-in-out infinite;
+}
+
+.fill[data-active='true']::after {
+  content: '';
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  transform: translateY(-50%);
+  background: #eafff8;
+  box-shadow: 0 0 9px 2px rgba(73, 179, 152, 0.85);
+}
+
+.steps {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  text-align: center;
+}
+
+.step::before {
+  content: '';
+  position: absolute;
+  top: 11px;
+  right: 50%;
+  width: 100%;
+  height: 2px;
+  background: color-mix(in srgb, var(--sp-ink) 12%, transparent);
+  z-index: 0;
+}
+
+.banner .step::before {
+  top: 9px;
+}
+
+.step:first-child::before {
+  display: none;
+}
+
+.step[data-state='done']::before,
+.step[data-state='active']::before {
+  background: linear-gradient(90deg, var(--sp-green), var(--sp-green-bright));
+}
+
+.node {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+  background: var(--sp-surface);
+  border: 1.5px solid color-mix(in srgb, var(--sp-ink) 20%, transparent);
+  color: var(--sp-muted);
+  transition: transform 240ms ease, border-color 240ms ease, background 240ms ease;
+}
+
+.banner .node {
+  width: 20px;
+  height: 20px;
+  font-size: 10.5px;
+}
+
+.step[data-state='done'] .node {
+  background: var(--sp-green);
+  border-color: var(--sp-green);
+  color: #fff;
+}
+
+.step[data-state='active'] .node {
+  background: var(--sp-surface);
+  border: 2px solid var(--sp-green);
+  color: var(--sp-green);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--sp-green-bright) 25%, transparent);
+  transform: scale(1.08);
+}
+
+.step[data-state='active'] .node i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sp-green);
+  animation: sp-breathe 1.3s ease-in-out infinite;
+}
+
+.stepLabel {
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--sp-muted);
+  white-space: nowrap;
+  max-width: 100%;
+}
+
+.banner .stepLabel {
+  font-size: 11.5px;
+}
+
+.step[data-state='done'] .stepLabel {
+  color: color-mix(in srgb, var(--sp-ink) 84%, var(--sp-muted));
+  font-weight: 550;
+}
+
+.step[data-state='active'] .stepLabel {
+  color: var(--sp-green);
+  font-weight: 700;
+}
+
+.detail {
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px dashed color-mix(in srgb, var(--sp-green) 16%, transparent);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--sp-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.banner .detail {
+  padding-top: 0;
+  border-top: 0;
+  font-size: 12px;
+}
+
+.modelTag {
+  font-size: 11.5px;
+  color: var(--sp-muted);
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--sp-ink) 5%, transparent);
+  font-family: ui-monospace, 'Cascadia Mono', Consolas, monospace;
+}
+
+@container (min-width: 520px) {
+  .card .title { font-size: 18px; }
+  .card .percent { font-size: 24px; }
+  .card .elapsed { font-size: 12.5px; padding: 4px 10px; }
+  .card .trackWrap { height: 12px; }
+  .card .node { width: 28px; height: 28px; font-size: 12px; }
+  .card .step::before { top: 13px; }
+  .card .stepLabel { font-size: 13px; }
+  .card .detail { font-size: 13px; padding-top: 14px; }
+}
+
+@container (max-width: 440px) {
+  .card { padding: 16px 14px; gap: 12px; }
+  .title { font-size: 14.5px; }
+  .percent { font-size: 17px; }
+  .node { width: 21px; height: 21px; font-size: 10.5px; }
+  .step::before { top: 10px; }
+  .stepLabel { font-size: 12px; white-space: normal; word-break: keep-all; }
+  .detail { font-size: 12px; padding-top: 8px; }
+}
+
+@keyframes sp-shimmer {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(130%); }
+}
+
+@keyframes sp-ping {
+  0% { transform: scale(0.9); opacity: 0.65; }
+  80%, 100% { transform: scale(1.9); opacity: 0; }
+}
+
+@keyframes sp-breathe {
+  0%, 100% { transform: scale(0.85); opacity: 0.7; }
+  50% { transform: scale(1.15); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pulse::after, .fill::before, .step[data-state='active'] .node i {
+    animation: none;
+  }
+}

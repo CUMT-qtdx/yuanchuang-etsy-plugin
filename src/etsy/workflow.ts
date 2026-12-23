@@ -48,10 +48,18 @@ export class EtsyWorkflow {
     this.store = deps.store ?? new EtsyStore()
     this.ready = this.recover()
     this.unsubscribe = deps.queue.subscribe(task => {
-      if (task.status === 'running') void this.onGenerationStarted(task).catch(error => {
-        const product = this.products.find(product => product.images.some(image => image.taskId === task.id))
-        if (product) this.recordAsyncFailure(product.id, error)
-      })
+      if (task.status === 'running') {
+        // 实时同步队列阶段（准备 / 绘图中 / 拉图 / 清理元数据）到内存快照，供前端进度条无延迟读取。
+        if (task.stage) {
+          const liveProduct = this.products.find(product => product.images.some(image => image.taskId === task.id))
+          const liveImage = liveProduct?.images.find(image => image.taskId === task.id)
+          if (liveImage && liveImage.generation.status === 'running') liveImage.generation.phase = task.stage
+        }
+        void this.onGenerationStarted(task).catch(error => {
+          const product = this.products.find(product => product.images.some(image => image.taskId === task.id))
+          if (product) this.recordAsyncFailure(product.id, error)
+        })
+      }
       // 使用现有队列的完成回调；异步业务失败不能打断原生生图队列。
       if (['completed', 'failed', 'cancelled'].includes(task.status)) void this.onGeneration(task).catch(error => {
         const product = this.products.find(product => product.images.some(image => image.taskId === task.id))
@@ -184,6 +192,30 @@ export class EtsyWorkflow {
         product.previousProjectId = previous.id; product.round = (previous.round ?? 1) + 1
         product.previousDirections = [...previous.previousDirections ?? [], ...previous.referencePlan?.plans.map(plan => plan.direction) ?? []].slice(-40)
       }
+      if (input.reorderBatch?.length) {
+        for (const slot of input.reorderBatch) {
+          const match = /^data:(image\/(png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/.exec(slot.subject)
+          if (!match) throw new Error('贴纸原图格式不支持')
+          product.referenceFiles.push(await this.store.saveImage(product.id, { mime: match[1], b64: match[3] }))
+        }
+        await this.store.save(product)
+        this.products.unshift(product)
+        for (let i = 0; i < input.reorderBatch.length; i++) {
+          const slot = input.reorderBatch[i]
+          const item = product.images[i]
+          if (slot.engine !== 'ai' && slot.localResult) {
+            const match = /^data:(image\/(png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/.exec(slot.localResult)
+            if (!match) throw new Error('本机贴纸结果格式不支持')
+            item.files.push(await this.store.saveImage(product.id, { mime: match[1], b64: match[3] }))
+            item.generation = { status: 'completed', phase: 'completed', attempts: 0, finishedAt: Date.now() }
+            item.metadata = { status: 'unchanged', format: 'png', reason: '本机无损切块，无 AI 元数据', removedBlocks: 0, protectedBlocks: 0 }
+          } else if (slot.generation) {
+            await this.dispatchImage(product, item, slot.generation)
+          }
+        }
+        await this.store.save(product)
+        return structuredClone(product)
+      }
       const references = [image, ...(images ?? [])].filter((value): value is string => typeof value === 'string' && value !== '')
       for (const dataUrl of references.slice(0, 5)) {
         const match = /^data:(image\/(png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/.exec(dataUrl)
@@ -277,10 +309,12 @@ export class EtsyWorkflow {
       if (item.generation.attempts >= product.options.maxStageAttempts) throw new Error('已达到这张图片的重试次数上限')
       call = await this.reserve(product, 'generation', item.id, request.model)
       if (!call) throw new Error('达到商品调用次数上限')
-      item.generation = { status: 'running', attempts: item.generation.attempts + 1, startedAt: Date.now() }
+      item.generation = { status: 'running', phase: 'queued', attempts: item.generation.attempts + 1, startedAt: Date.now() }
       await this.store.save(product)
       const task = this.deps.queue.submit({ ...request, n: 1, projectId: product.id, projectName: product.facts.name })
       submitted = true; item.taskId = task.id
+      const liveTask = this.deps.queue.get(task.id)
+      if (liveTask?.stage) item.generation.phase = liveTask.stage
       await this.store.save(product)
       // running 事件会在提交后经同一事务队列处理，此处不再从入队时开始计算生图超时。
     } catch (error) {
@@ -402,8 +436,12 @@ export class EtsyWorkflow {
     await this.tx(async () => {
       const product = this.products.find(product => product.images.some(image => image.taskId === task.id))
       const image = product?.images.find(image => image.taskId === task.id)
-      if (!product || !image || image.generation.status !== 'running' || this.deps.queue.get(task.id)?.status !== 'running' || this.generationTimers.has(task.id)) return
-      const startedAt = task.startedAt ?? Date.now()
+      const live = this.deps.queue.get(task.id)
+      if (!product || !image || image.generation.status !== 'running' || live?.status !== 'running') return
+      const liveStage = live.stage ?? task.stage
+      if (liveStage) image.generation.phase = liveStage
+      if (this.generationTimers.has(task.id)) return
+      const startedAt = live.startedAt ?? task.startedAt ?? Date.now()
       image.generation.startedAt = startedAt
       const budget = Math.max(product.options.timeoutMs * 3, this.deps.queue.executionBudgetMs(task.request) ?? 0)
       const remaining = Math.max(0, budget - (Date.now() - startedAt))
@@ -436,7 +474,7 @@ export class EtsyWorkflow {
             const output = outputs[index].metadata ? outputs[index] : (await prepareGeneratedImage(outputs[index])).image
             outputItem.files.push(await this.store.saveImage(product.id, output))
             outputItem.metadata = output.metadata
-            outputItem.generation.status = 'completed'; outputItem.generation.finishedAt = Date.now()
+            outputItem.generation.status = 'completed'; outputItem.generation.phase = 'completed'; outputItem.generation.finishedAt = Date.now()
             if (product.copyMode === 'per-image') { outputItem.copyStage ??= product.copyTiming === 'selected' || item.kind === 'view' ? { status: 'skipped', attempts: 0 } : emptyStage(); outputItem.copyFactsRevision = product.factsRevision ?? 1 }
             if (index > 0) product.images.push(outputItem)
           }
@@ -761,6 +799,43 @@ export class EtsyWorkflow {
       return structuredClone(product)
     })
   }
+  async regenerateReorderSlot(
+    id: string,
+    slotIndex: number,
+    layout: import('./reorder/layout.ts').ReorderOptions,
+    request: GenerateRequest,
+  ): Promise<EtsyProduct> {
+    return this.tx(async () => {
+      if (this.disposed) throw new Error('商品工作流已关闭')
+      if (this.deps.enabled?.() === false) throw new Error('生图插件已停用，请先在设置中启用')
+      const product = this.find(id)
+      if (product.creative?.kind !== 'reorder') throw new Error('只有贴纸排版记录支持单槽重排')
+      const item = product.images[slotIndex]
+      if (!item) throw new Error('找不到对应的贴纸序号')
+      if (['queued', 'running'].includes(item.generation.status)) throw new Error('这张贴纸正在重排中，请稍候')
+      const refFile = product.referenceFiles[slotIndex] ?? product.referenceFiles[0]
+      if (!refFile) throw new Error('找不到这张贴纸的归档原图，请重新上传')
+      const subjectDataUrl = await this.store.dataUrl(product.id, refFile)
+      if (product.creative.batch?.[slotIndex]) {
+        product.creative.batch[slotIndex].engine = 'ai'
+        product.creative.batch[slotIndex].layout = layout
+      } else {
+        product.creative.layout = layout
+      }
+      product.cancelled = false
+      if (product.calls.length + 1 > product.options.maxCalls) {
+        product.options.maxCalls = product.calls.length + 1
+      }
+      item.files = []
+      item.metadata = undefined
+      item.taskId = undefined
+      item.generation = emptyStage()
+      await this.store.save(product)
+      await this.dispatchImage(product, item, { ...request, image: subjectDataUrl, retryStickerDownload: true })
+      await this.store.save(product)
+      return structuredClone(product)
+    })
+  }
   async updateBudget(id: string, maxCalls: number): Promise<EtsyProduct> {
     return this.tx(async () => {
       const product = this.find(id)
@@ -982,7 +1057,7 @@ export class EtsyWorkflow {
   }
   private enqueue(run: () => Promise<void>): void { this.pending.push(run); this.drain() }
   private drain(): void {
-    while (!this.disposed && this.running < 3 && this.pending.length > 0) {
+    while (!this.disposed && this.running < 4 && this.pending.length > 0) {
       const run = this.pending.shift()!
       this.running++
       void run().catch(() => {}).finally(() => { this.running--; this.drain() })

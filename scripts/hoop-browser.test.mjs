@@ -150,10 +150,12 @@ test('绣绷界面｜选材、粘贴、上传、历史复用、失败提示、�
     assert.ok(await generate.isDisabled())
     await page.evaluate(() => {
       window.openRecord = { id:'pending' }
-      window.rows = [{ ...window.rows[0], id:'pending', pending:true, images:[] }, ...window.rows]
+      window.rows = [{ ...window.rows[0], id:'pending', pending:true, progress:{ phase:'generating', startedAt:Date.now()-18000, done:0, total:2, model:'gemini-nano-banana-3' }, images:[] }, ...window.rows]
       window.renderHoop(true, 'reopen2')
     })
     await page.getByText('正在生成绣绷…', { exact:true }).waitFor()
+    await page.locator('[data-studio-progress="generating"]').waitFor()
+    await screenshot('绣绷进度条')
     assert.ok(await generate.isDisabled())
     await page.evaluate(() => {
       window.rows = [{ ...window.rows[1], id:'pending', pending:false }, ...window.rows.slice(1)]

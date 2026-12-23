@@ -75,9 +75,10 @@ test('既有 Gemini Chat 请求保持 messages 和 stream 结构',async()=>{
  assert.equal(result.images.length,1)
 })
 
-test('贴纸主图下载掉线及临时限流仅重取原图，生成请求只发送一次', async () => {
+test('贴纸主图下载掉线及临时限流仅重取原图，生成请求只发送一次，并按真实阶段回调', async () => {
   const signed='https://cdn.example/complete.jpg?signature=mock-only'
   let generations=0,reads=0
+  const stages=[]
   globalThis.fetch=async(url,options={})=>{
     if (options.method==='POST') {
       generations++
@@ -91,16 +92,56 @@ test('贴纸主图下载掉线及临时限流仅重取原图，生成请求只�
     if (reads===2) return new Response('稍后重试',{status:503})
     return new Response(Buffer.from(png,'base64'),{headers:{'content-type':'image/png'}})
   }
-  const result=await generateImage(config,{...request,n:1,retryStickerDownload:true})
+  const result=await generateImage(config,{...request,n:1,retryStickerDownload:true},{onStage:s=>stages.push(s)})
   assert.equal(generations,1);assert.equal(reads,3);assert.equal(result.images[0].b64,png)
+  assert.deepEqual(stages,['generating','fetching'])
 })
-test('不可用的签名链接不泄漏凭据，禁止再次提交生图', async () => {
+test('不可用的签名链接不泄漏凭据，带安全失败原因并禁止再次提交生图', async () => {
   let calls=0
   globalThis.fetch=async(url,options={})=>{
     calls++
     if(options.method==='POST')return json({candidates:[{content:{parts:[{fileData:{fileUri:'https://cdn.example/new.png?signature=not-shown'}}]}}]})
     return new Response('链接过期',{status:403})
   }
-  await assert.rejects(generateImage(config,{...request,n:1,retryStickerDownload:true}),e=>e.code==='sticker-download-failed' && !e.message.includes('not-shown'))
+  await assert.rejects(generateImage(config,{...request,n:1,retryStickerDownload:true}),e=>e.code==='sticker-download-failed' && e.message.includes('HTTP 403') && !e.message.includes('not-shown'))
   assert.equal(calls,2)
+})
+test('GPT /images/edits 图床响应体读取超时时自动安全重取原图，不重复提交生图也不裸露英文 TimeoutError', async () => {
+  const signed = 'https://cdn.example/gpt-result.png?token=secret-token'
+  let postCount = 0, getCount = 0
+  globalThis.fetch = async (url, options = {}) => {
+    if (options.method === 'POST') {
+      postCount++
+      return json({ data: [{ url: signed }] })
+    }
+    getCount++
+    if (getCount === 1) {
+      // 模拟 HTTP 200 后 arrayBuffer() 读取卡住触发 TimeoutError
+      return {
+        ok: true, status: 200, headers: new Headers({ 'content-type': 'image/png' }),
+        arrayBuffer: async () => { throw new DOMException('The operation timed out.', 'TimeoutError') },
+      }
+    }
+    return new Response(Buffer.from(png, 'base64'), { headers: { 'content-type': 'image/png' } })
+  }
+  const result = await generateImage({ apiUrl: 'https://gpt.example/v1', apiKey: 'test-key', protocol: 'images' }, { ...request, model: 'gpt-image-2.6-sunburst', n: 1 })
+  assert.equal(postCount, 1)
+  assert.equal(getCount, 2)
+  assert.equal(result.images[0].b64, png)
+  // 连续 3 次读取超时时，输出清晰中文原因（不含原始英文报错、不泄漏签名）
+  postCount = 0; getCount = 0
+  globalThis.fetch = async (url, options = {}) => {
+    if (options.method === 'POST') { postCount++; return json({ data: [{ url: signed }] }) }
+    getCount++
+    return {
+      ok: true, status: 200, headers: new Headers({ 'content-type': 'image/png' }),
+      arrayBuffer: async () => { throw new DOMException('The operation timed out.', 'TimeoutError') },
+    }
+  }
+  await assert.rejects(
+    generateImage({ apiUrl: 'https://gpt.example/v1', apiKey: 'test-key', protocol: 'images' }, { ...request, model: 'gpt-image-2.6-sunburst', n: 1 }),
+    e => e.code === 'image-download-failed' && e.message.includes('图床拉取超时') && e.message.includes('未重新提交生图') && !e.message.includes('secret-token'),
+  )
+  assert.equal(postCount, 1)
+  assert.equal(getCount, 3)
 })

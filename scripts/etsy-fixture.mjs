@@ -15,12 +15,16 @@ export function input(overrides = {}) {
 }
 export function fixture(root, options = {}) {
   const counts = { generation: 0, quality: 0, copy: 0 }, events = []
-  const queue = new GenerationTaskQueue(async (request, signal) => {
+  const queue = new GenerationTaskQueue(async (request, signal, reportStage) => {
     counts.generation++
     const index = counts.generation
+    if (options.generate) {
+      if (options.generationDelay) await new Promise(resolve => setTimeout(resolve, options.generationDelay))
+      if (options.failGeneration?.(index)) throw new Error('mock image failure')
+      return options.generate(request, index, signal, reportStage)
+    }
     await new Promise(resolve => setTimeout(resolve, options.generationDelay ?? 8))
     if (options.failGeneration?.(index)) throw new Error('mock image failure')
-    if (options.generate) return options.generate(request, index, signal)
     return { images: [{ b64: pixel, mime: 'image/png' }] }
   }, 4, options.executionBudget)
   let completionListener

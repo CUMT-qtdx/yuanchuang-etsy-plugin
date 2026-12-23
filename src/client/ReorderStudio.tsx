@@ -4,15 +4,17 @@ import {
   LoaderCircle, Plus, RotateCcw, ShieldCheck, Shuffle, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react'
 import { detectGrid, evenCuts, gridCount, MAX_DIVISIONS, type Grid, type Tile } from '../etsy/reorder/grid.ts'
-import { detectStack, layoutLabels, pickCreativeShape, type CoverShape } from '../etsy/reorder/layout.ts'
+import { detectStack, isCover, layoutLabels, pickCreativeShape, type CoverShape, type ReorderOptions, type StickerLayout } from '../etsy/reorder/layout.ts'
 import {
   exampleFile, exampleUrl, openSheet, readSubject, sortRowSheet, sortSheet,
   type ReorderSheet,
 } from '../etsy/reorder/sheet.ts'
 import type { GenerationMetadata } from '../metadata/generated.ts'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
-import type { ReorderStudioProps } from './creative-studio.ts'
+import type { GenerationStage } from '../protocol.ts'
+import type { ReorderBatchPayloadItem, ReorderBatchSlotRecord, ReorderStudioProps, StudioRecord } from './creative-studio.ts'
 import { CreationImageViewer, type CreationPreviewImage } from './CreationImageViewer.tsx'
+import { StudioProgressBar, StudioTileProgress, stageToProgressPhase, type StudioProgressSlot } from './StudioProgressBar.tsx'
 import { copyImageUrl } from './image-clipboard.ts'
 import css from './reorder-studio.module.css'
 
@@ -23,7 +25,8 @@ type Preview = { images: CreationPreviewImage[]; index: number }
 interface BatchResult {
   url: string
   engine: EngineMode
-  layout?: CoverShape
+  recordId?: string
+  layout?: StickerLayout
   customLayout?: boolean
   count?: number
   tiles?: Tile[]
@@ -34,14 +37,21 @@ interface BatchResult {
 
 interface BatchItem {
   id: string
+  recordId?: string
+  slotIndex?: number
   sheet: ReorderSheet
   mode: EngineMode
   grid: Grid
   editingGrid: boolean
   status: 'idle' | 'running' | 'done' | 'error'
   activeLayout?: CoverShape
+  livePhase?: GenerationStage
+  liveStartedAt?: number
   usedLayouts: CoverShape[]
   result?: BatchResult
+  variants?: BatchResult[]
+  variantIndex?: number
+  runNonce?: number
   error?: string
   compareOriginal: boolean
 }
@@ -59,8 +69,82 @@ function releaseResult(result?: BatchResult): void {
 }
 
 function releaseItem(item: BatchItem): void {
-  URL.revokeObjectURL(item.sheet.url)
+  if (item.sheet.url.startsWith('blob:')) URL.revokeObjectURL(item.sheet.url)
   releaseResult(item.result)
+}
+
+function buildRecordResults(record: StudioRecord): BatchResult[] {
+  const layout = record.reorderLayout?.layout
+  const customLayout = layout === 'auto' && !!record.reorderLayout?.notes
+  return record.images.map(image => ({
+    url: image.url,
+    engine: 'ai',
+    recordId: record.id,
+    layout,
+    customLayout,
+    metadata: image.metadata,
+    blobUrl: false,
+  }))
+}
+
+function slotToResult(recordId: string, slot: ReorderBatchSlotRecord): BatchResult | undefined {
+  if (!slot.url) return undefined
+  if (slot.engine === 'ai') {
+    const layout = slot.layout?.layout
+    return {
+      url: slot.url,
+      engine: 'ai',
+      recordId,
+      layout,
+      customLayout: layout === 'auto' && !!slot.layout?.notes,
+      metadata: slot.metadata,
+      blobUrl: false,
+    }
+  }
+  return {
+    url: slot.url,
+    engine: slot.engine,
+    recordId,
+    count: slot.count,
+    metadata: slot.metadata,
+    blobUrl: false,
+  }
+}
+
+async function urlToDataUrl(url: string): Promise<string> {
+  if (url.startsWith('data:image/')) return url
+  const response = await fetch(url)
+  if (!response.ok) throw new Error('图片读取失败，请重试。')
+  const blob = await response.blob()
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = reader.onabort = () => reject(new Error('图片编码失败，请重试。'))
+    reader.readAsDataURL(blob)
+  })
+}
+
+async function fileFromRecordUrl(url: string, fallbackName: string): Promise<File> {
+  const cleaned = fallbackName.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').slice(0, 80) || '贴纸原图'
+  let blob: Blob
+  if (url.startsWith('data:image/')) {
+    const match = /^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/.exec(url)
+    if (!match) throw new Error('历史原图格式无效')
+    const binary = atob(match[2])
+    const bytes = new Uint8Array(binary.length)
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    blob = new Blob([bytes], { type: match[1] })
+  } else {
+    const source = new URL(url, window.location.href)
+    if (source.origin !== window.location.origin) throw new Error('无法读取跨站参考图')
+    const response = await fetch(source)
+    if (!response.ok) throw new Error('历史原图暂时无法读取')
+    blob = await response.blob()
+  }
+  const mime = /^image\/(?:png|jpeg|webp)$/i.test(blob.type) ? blob.type : 'image/png'
+  const ext = mime === 'image/jpeg' ? 'jpg' : mime === 'image/webp' ? 'webp' : 'png'
+  const hasExt = /\.(png|jpe?g|webp)$/i.test(cleaned)
+  return new File([blob], hasExt ? cleaned : `${cleaned}.${ext}`, { type: mime })
 }
 
 function Divider(props: {
@@ -102,7 +186,8 @@ function modeBadge(item: BatchItem): string {
     return `整齐网格 ${r}×${c} · 本机免费`
   }
   if (item.mode === 'local-rows') {
-    return `整齐平铺 ${item.sheet.rowSheet.slots.length} 张 · 本机免费`
+    const count = item.result?.count ?? item.sheet.rowSheet.slots.length
+    return `整齐平铺 ${count} 张 · 本机免费`
   }
   return '错综叠放 · AI 重排'
 }
@@ -112,13 +197,16 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
   const root = useRef<HTMLElement>(null)
   const itemsRef = useRef<BatchItem[]>([])
   const operation = useRef(0)
+  const touched = useRef(false)
   const opened = useRef<{ id: string }>()
+  const latest = props.history[0]
 
   const [items, setItems] = useState<BatchItem[]>([])
+  const [batchRecordId, setBatchRecordId] = useState('')
+  const [batchRunNonce, setBatchRunNonce] = useState(0)
   const [notes, setNotes] = useState('')
   const [loadingFiles, setLoadingFiles] = useState(false)
   const [batchRunning, setBatchRunning] = useState(false)
-  const [batchProgress, setBatchProgress] = useState('')
   const [saving, setSaving] = useState(false)
   const [copiedId, setCopiedId] = useState('')
   const [error, setError] = useState('')
@@ -133,13 +221,121 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
   }, [])
   useEffect(() => { if (!props.active) { setPreview(undefined); setDrop(false) } }, [props.active])
 
-  // 响应最左栏「+ 新创作」一键重置本工作台，避免生成后卡住无法新建。
+  // 首次进入有历史记录的工作台时，自动恢复最新一条排版记录，与羊毛毡/绣绷/挂饰体验一致。
+  useEffect(() => {
+    if (props.active && !props.openRecord && latest && !touched.current && !itemsRef.current.length) {
+      void openHistory(latest)
+    }
+  }, [props.active, props.openRecord, latest])
+
+  // 响应最左栏点击历史标题（直接恢复整组双栏工作台）与「+ 新创作」重置。
   useEffect(() => {
     const command = props.openRecord
     if (!props.active || batchRunning || loadingFiles || !command || opened.current === command) return
+    if (command.id && !props.history.some(item => item.id === command.id)) return
     opened.current = command
-    if (!command.id) reset()
-  }, [props.active, props.openRecord, batchRunning, loadingFiles])
+    if (command.id) {
+      const target = props.history.find(entry => entry.id === command.id)
+      if (target) void openHistory(target)
+    } else {
+      reset()
+    }
+  }, [props.active, props.openRecord, props.history, batchRunning, loadingFiles])
+
+  // 实时同步云端运行中记录的每个槽位进度与出图结果（支持多图并行先出先看、不反复重置进度条）。
+  const liveHistoryRecord = (batchRecordId
+    ? props.history.find(item => item.id === batchRecordId)
+    : undefined) ?? props.history.find(item => item.pending)
+
+  useEffect(() => {
+    if (!liveHistoryRecord) return
+    const slots = liveHistoryRecord.reorderBatch
+    if (slots && slots.length === itemsRef.current.length) {
+      setItems(list => {
+        let changed = false
+        const next = list.map((item, idx) => {
+          const slot = slots[idx]
+          if (!slot || slot.engine !== 'ai') return item
+          if (item.status !== 'running' && item.recordId !== liveHistoryRecord.id) return item
+          if (slot.status === 'completed' && slot.url) {
+            if (item.status === 'done' && item.result?.url === slot.url) return item
+            changed = true
+            releaseResult(item.result)
+            const layout = slot.layout?.layout
+            const used = layout && isCover(layout) && layout !== 'auto' && !item.usedLayouts.includes(layout)
+              ? [...item.usedLayouts.slice(-9), layout]
+              : item.usedLayouts
+            return {
+              ...item,
+              recordId: liveHistoryRecord.id,
+              slotIndex: idx,
+              status: 'done' as const,
+              activeLayout: undefined,
+              livePhase: 'completed' as const,
+              usedLayouts: used,
+              result: slotToResult(liveHistoryRecord.id, slot),
+              variants: undefined,
+              variantIndex: 0,
+              error: undefined,
+            }
+          }
+          if (slot.status === 'failed' || slot.status === 'cancelled' || slot.status === 'unknown') {
+            if (item.status === 'error' && item.error === (slot.error || '这张图片重排未成功')) return item
+            changed = true
+            return {
+              ...item,
+              recordId: liveHistoryRecord.id,
+              slotIndex: idx,
+              status: 'error' as const,
+              activeLayout: undefined,
+              error: slot.error || '这张图片重排未成功',
+            }
+          }
+          if (slot.status === 'queued' || slot.status === 'running') {
+            const nextPhase: GenerationStage = slot.phase ?? (slot.status === 'queued' ? 'queued' : 'generating')
+            if (item.status === 'running' && item.livePhase === nextPhase && item.liveStartedAt === slot.startedAt && item.recordId === liveHistoryRecord.id) {
+              return item
+            }
+            changed = true
+            return {
+              ...item,
+              recordId: liveHistoryRecord.id,
+              slotIndex: idx,
+              status: 'running' as const,
+              livePhase: nextPhase,
+              liveStartedAt: slot.startedAt,
+            }
+          }
+          return item
+        })
+        return changed ? next : list
+      })
+      return
+    }
+    // 兼容旧版单图记录（无 reorderBatch 字段）
+    if (!batchRunning && !liveHistoryRecord.pending) {
+      setItems(list => {
+        let changed = false
+        const next = list.map(item => {
+          if (item.recordId !== liveHistoryRecord.id || item.status !== 'running') return item
+          changed = true
+          const variants = buildRecordResults(liveHistoryRecord)
+          const first = variants[0]
+          return {
+            ...item,
+            status: first ? 'done' as const : 'error' as const,
+            activeLayout: undefined,
+            livePhase: first ? 'completed' as const : undefined,
+            result: first,
+            variants: variants.length > 1 ? variants : undefined,
+            variantIndex: 0,
+            error: first ? undefined : (liveHistoryRecord.error || '本次重排未生成图片，可点击重试'),
+          }
+        })
+        return changed ? next : list
+      })
+    }
+  }, [liveHistoryRecord, batchRunning])
 
   const busy = loadingFiles || batchRunning || saving
   const anyItemRunning = items.some(item => item.status === 'running')
@@ -148,31 +344,158 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
   const pendingAiCount = items.filter(item => item.mode === 'ai' && item.status !== 'done').length
   const localCount = items.length - aiItems.length
   const readyItems = items.filter(item => !!item.result)
+  const pendingRecord = props.history.find(item => item.pending)
+  const runningAiItems = items.filter(item => item.mode === 'ai' && item.status === 'running')
+  const aiDoneCount = aiItems.filter(item => item.status === 'done').length
+  const showBatchBanner = items.length > 1 && aiItems.length > 1 && (batchRunning || runningAiItems.length > 1)
+  const aiBatchStages: StudioProgressSlot[] = aiItems.map(item => {
+    if (item.status === 'done') return { status: 'completed', phase: 'completed' }
+    if (item.status === 'error') return { status: 'failed' }
+    if (item.status === 'running') {
+      return {
+        status: item.livePhase === 'queued' ? 'queued' : 'running',
+        phase: item.livePhase ?? 'generating',
+        startedAt: item.liveStartedAt ?? pendingRecord?.progress?.startedAt,
+      }
+    }
+    return { status: 'queued', phase: 'queued' }
+  })
 
   function patchItem(id: string, updater: (item: BatchItem) => BatchItem): void {
     setItems(list => list.map(item => item.id === id ? updater(item) : item))
   }
 
+  async function openHistory(record: StudioRecord): Promise<void> {
+    touched.current = true
+    const token = ++operation.current
+    setLoadingFiles(true)
+    setError('')
+    setPreview(undefined)
+    setDrop(false)
+    props.onSelectRecord?.(record.id)
+    try {
+      const restored: BatchItem[] = []
+      if (record.reorderBatch && record.reorderBatch.length > 0) {
+        const loadedSheets = await Promise.all(record.reorderBatch.map(async slot => {
+          for (const candidate of [slot.subject, slot.url]) {
+            if (!candidate) continue
+            try { return await openSheet(await fileFromRecordUrl(candidate, slot.fileName)) }
+            catch { /* 回退下一候选 */ }
+          }
+          return openSheet(await exampleFile())
+        }))
+        if (token !== operation.current) {
+          for (const s of loadedSheets) if (s.url.startsWith('blob:')) URL.revokeObjectURL(s.url)
+          return
+        }
+        record.reorderBatch.forEach((slot, idx) => {
+          const sheet = loadedSheets[idx]
+          const res = slotToResult(record.id, slot)
+          const rawLayout = slot.layout?.layout
+          const coverLayout = rawLayout && isCover(rawLayout) ? rawLayout : undefined
+          const isPendingSlot = slot.status === 'queued' || slot.status === 'running'
+          restored.push({
+            id: makeId(),
+            recordId: record.id,
+            slotIndex: idx,
+            sheet,
+            mode: slot.engine,
+            grid: sheet.initial,
+            editingGrid: false,
+            status: isPendingSlot ? 'running' : res ? 'done' : 'error',
+            activeLayout: isPendingSlot ? coverLayout : undefined,
+            livePhase: isPendingSlot ? (slot.phase ?? (slot.status === 'queued' ? 'queued' : 'generating')) : undefined,
+            liveStartedAt: slot.startedAt,
+            usedLayouts: coverLayout && coverLayout !== 'auto' ? [coverLayout] : [],
+            result: res,
+            runNonce: 0,
+            error: !isPendingSlot && !res ? (slot.error || '本次重排未生成图片，可点击重试') : undefined,
+            compareOriginal: false,
+          })
+        })
+        const firstNotes = record.reorderBatch.find(s => s.layout?.notes)?.layout?.notes ?? record.reorderLayout?.notes ?? ''
+        for (const prev of itemsRef.current) releaseItem(prev)
+        setBatchRecordId(record.id)
+        setItems(restored)
+        setNotes(firstNotes)
+      } else {
+        let sheet: ReorderSheet | undefined
+        for (const candidate of [record.subject, record.images[0]?.url]) {
+          if (!candidate) continue
+          try {
+            sheet = await openSheet(await fileFromRecordUrl(candidate, record.title))
+            break
+          } catch { /* 回退下一候选原图 */ }
+        }
+        if (!sheet) sheet = await openSheet(await exampleFile())
+        if (token !== operation.current) {
+          if (sheet.url.startsWith('blob:')) URL.revokeObjectURL(sheet.url)
+          return
+        }
+        for (const prev of itemsRef.current) releaseItem(prev)
+        const variants = buildRecordResults(record)
+        const first = variants[0]
+        const rawLayout = record.reorderLayout?.layout
+        const coverLayout = rawLayout && isCover(rawLayout) ? rawLayout : undefined
+        restored.push({
+          id: makeId(),
+          recordId: record.id,
+          slotIndex: 0,
+          sheet,
+          mode: 'ai',
+          grid: sheet.initial,
+          editingGrid: false,
+          status: record.pending ? 'running' : first ? 'done' : 'error',
+          activeLayout: record.pending ? coverLayout : undefined,
+          livePhase: record.pending ? (record.progress?.phase ?? 'generating') : undefined,
+          liveStartedAt: record.progress?.startedAt,
+          usedLayouts: coverLayout && coverLayout !== 'auto' ? [coverLayout] : [],
+          result: first,
+          variants: variants.length > 1 ? variants : undefined,
+          variantIndex: 0,
+          runNonce: 0,
+          error: !record.pending && !first ? (record.error || '本次重排未生成图片，可点击重试') : undefined,
+          compareOriginal: false,
+        })
+        setBatchRecordId(record.id)
+        setItems(restored)
+        setNotes(record.reorderLayout?.notes ?? '')
+      }
+    } catch (caught) {
+      if (token === operation.current) setError(message(caught))
+    } finally {
+      if (token === operation.current) setLoadingFiles(false)
+    }
+  }
+
   function reset(): void {
+    touched.current = true
     operation.current++
     for (const item of itemsRef.current) releaseItem(item)
     setItems([])
+    setBatchRecordId('')
     setNotes('')
     setError('')
-    setBatchProgress('')
     setLoadingFiles(false)
     setBatchRunning(false)
     setPreview(undefined)
     setDrop(false)
+    props.onSelectRecord?.('')
   }
 
   function removeItem(id: string): void {
     if (locked) return
+    touched.current = true
+    let emptied = false
+    setBatchRecordId('')
     setItems(list => {
       const target = list.find(item => item.id === id)
       if (target) releaseItem(target)
-      return list.filter(item => item.id !== id)
+      const next = list.filter(item => item.id !== id).map(item => ({ ...item, recordId: undefined, slotIndex: undefined }))
+      emptied = next.length === 0
+      return next
     })
+    if (emptied) props.onSelectRecord?.('')
     setError('')
   }
 
@@ -187,28 +510,15 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
     return { url: sorted.url, engine: 'local-grid', count: sorted.count, tiles: sorted.tiles, blobUrl: true }
   }
 
-  async function runAiItem(item: BatchItem, chosenLayout: CoverShape, customNotes: string): Promise<BatchResult> {
-    if (item.sheet.file.size > 10 * 1024 * 1024) {
-      throw new Error(`「${item.sheet.file.name}」超过 10 MiB，请压缩后再用 AI 重排。`)
+  function buildAiLayout(chosenLayout: CoverShape, customNotes: string): ReorderOptions {
+    return {
+      source: 'stack',
+      layout: chosenLayout,
+      density: 'normal',
+      hero: 'change',
+      removeBadges: true,
+      ...(customNotes ? { notes: customNotes } : {}),
     }
-    const subject = await readSubject(item.sheet.file)
-    const ratio = '1:1'
-    const record = await props.generate({
-      subject,
-      ratio,
-      batchCount: 1,
-      layout: {
-        source: 'stack',
-        layout: chosenLayout,
-        density: 'normal',
-        hero: 'change',
-        removeBadges: true,
-        ...(customNotes ? { notes: customNotes } : {}),
-      },
-    })
-    const first = record.images[0]
-    if (!first) throw new Error(record.error || '模型未返回图片。')
-    return { url: first.url, engine: 'ai', layout: chosenLayout, customLayout: !!customNotes, metadata: first.metadata, blobUrl: false }
   }
 
   function nextLayoutFor(item: BatchItem, batchUsed: CoverShape[]): { layout: CoverShape; custom: boolean } {
@@ -224,10 +534,12 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
 
   async function addFiles(files?: File[]): Promise<void> {
     if (locked || !props.active) return
+    touched.current = true
     const token = ++operation.current
     setLoadingFiles(true)
     setError('')
     setDrop(false)
+    if (!itemsRef.current.length) props.onSelectRecord?.('')
     try {
       const incoming = files && files.length ? files : [await exampleFile()]
       const remaining = MAX_BATCH - itemsRef.current.length
@@ -280,7 +592,13 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
           warnings.push(`${file.name}：${message(caught)}`)
         }
       }
-      if (added.length) setItems(prev => [...prev, ...added])
+      if (added.length) {
+        setBatchRecordId('')
+        setItems(prev => [
+          ...prev.map(item => ({ ...item, recordId: undefined, slotIndex: undefined })),
+          ...added,
+        ])
+      }
       if (warnings.length) setError(warnings.join(' '))
     } finally {
       if (token === operation.current) setLoadingFiles(false)
@@ -306,29 +624,98 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
   }, [props.active, locked, preview])
 
   async function processSingle(id: string, overrideGrid?: Grid, overrideMode?: EngineMode): Promise<void> {
-    const target = itemsRef.current.find(item => item.id === id)
+    const snapshot = itemsRef.current
+    const targetIdx = snapshot.findIndex(item => item.id === id)
+    const target = targetIdx >= 0 ? snapshot[targetIdx] : undefined
     if (!target || locked) return
     const token = operation.current
     const mode = overrideMode ?? target.mode
     const grid = overrideGrid ?? target.grid
     const trimmedNotes = notes.trim()
-    const siblingLayouts = itemsRef.current
-      .filter(entry => entry.id !== id && entry.result?.layout && entry.result.layout !== 'auto')
-      .map(entry => entry.result!.layout!)
-    const picked = mode === 'ai' ? nextLayoutFor(target, siblingLayouts) : undefined
+
+    if (mode !== 'ai') {
+      setError('')
+      patchItem(id, cur => ({ ...cur, status: 'running', error: undefined, compareOriginal: false }))
+      try {
+        const next = await runLocalItem(target, grid, mode)
+        if (token !== operation.current) { releaseResult(next); return }
+        patchItem(id, cur => {
+          releaseResult(cur.result)
+          return { ...cur, mode, grid, result: next, variants: undefined, variantIndex: 0, status: 'done', error: undefined }
+        })
+      } catch (caught) {
+        if (token !== operation.current) return
+        patchItem(id, cur => ({ ...cur, status: 'error', error: message(caught) }))
+      }
+      return
+    }
+
+    // 若这组批次尚未保存、且整组里只有这一张 AI 图（其余均已本机免费打乱），直接走整批归档为 1 组记录！
+    if (!batchRecordId && snapshot.filter(entry => entry.mode === 'ai').length === 1) {
+      await runBatch(false)
+      return
+    }
+
+    const siblingLayouts = snapshot
+      .filter(entry => entry.id !== id && entry.result?.layout && isCover(entry.result.layout) && entry.result.layout !== 'auto')
+      .map(entry => entry.result!.layout as CoverShape)
+    const picked = nextLayoutFor(target, siblingLayouts)
+    const layout = buildAiLayout(picked.layout, trimmedNotes)
     setError('')
-    patchItem(id, cur => ({ ...cur, status: 'running', activeLayout: picked?.layout, error: undefined, compareOriginal: false }))
+    patchItem(id, cur => ({
+      ...cur,
+      status: 'running',
+      activeLayout: picked.layout,
+      livePhase: 'queued',
+      liveStartedAt: Date.now(),
+      runNonce: (cur.runNonce ?? 0) + 1,
+      error: undefined,
+      compareOriginal: false,
+    }))
+
     try {
-      const next = mode === 'ai'
-        ? await runAiItem(target, picked!.layout, trimmedNotes)
-        : await runLocalItem(target, grid, mode)
-      if (token !== operation.current) { releaseResult(next); return }
+      // 已归档批次内的「换个版式 / 重试单张」：原地更新同一条记录对应槽位，绝不在左栏拆出散乱记录。
+      if (batchRecordId && target.slotIndex !== undefined && props.regenerateSlot) {
+        const updated = await props.regenerateSlot({ id: batchRecordId, slotIndex: target.slotIndex, layout, ratio: '1:1' })
+        if (token !== operation.current) return
+        const slot = updated.reorderBatch?.[target.slotIndex]
+        const res = slot ? slotToResult(updated.id, slot) : (updated.images[0] ? {
+          url: updated.images[0].url, engine: 'ai' as const, recordId: updated.id, layout: picked.layout, customLayout: picked.custom, metadata: updated.images[0].metadata, blobUrl: false,
+        } : undefined)
+        if (!res) throw new Error(slot?.error || updated.error || '模型未返回图片。')
+        patchItem(id, cur => {
+          releaseResult(cur.result)
+          const nextUsed = !picked.custom ? [...cur.usedLayouts.slice(-9), picked.layout] : cur.usedLayouts
+          return {
+            ...cur, mode: 'ai', grid, recordId: updated.id, activeLayout: undefined, livePhase: 'completed',
+            usedLayouts: nextUsed, result: res, variants: undefined, variantIndex: 0, status: 'done', error: undefined,
+          }
+        })
+        return
+      }
+
+      if (target.sheet.file.size > 10 * 1024 * 1024) {
+        throw new Error(`「${target.sheet.file.name}」超过 10 MiB，请压缩后再用 AI 重排。`)
+      }
+      const subject = await readSubject(target.sheet.file)
+      const record = await props.generate({
+        batch: [{ fileName: target.sheet.file.name, engine: 'ai', subject, layout, ratio: '1:1' }],
+      })
+      if (token !== operation.current) return
+      const slot = record.reorderBatch?.[0]
+      const res = slot ? slotToResult(record.id, slot) : (record.images[0] ? {
+        url: record.images[0].url, engine: 'ai' as const, recordId: record.id, layout: picked.layout, customLayout: picked.custom, metadata: record.images[0].metadata, blobUrl: false,
+      } : undefined)
+      if (!res) throw new Error(slot?.error || record.error || '模型未返回图片。')
+      if (snapshot.length === 1) setBatchRecordId(record.id)
       patchItem(id, cur => {
         releaseResult(cur.result)
-        const nextUsed = picked && !picked.custom
-          ? [...cur.usedLayouts.slice(-9), picked.layout]
-          : cur.usedLayouts
-        return { ...cur, mode, grid, activeLayout: undefined, usedLayouts: nextUsed, result: next, status: 'done', error: undefined }
+        const nextUsed = !picked.custom ? [...cur.usedLayouts.slice(-9), picked.layout] : cur.usedLayouts
+        return {
+          ...cur, mode: 'ai', grid, recordId: record.id, slotIndex: snapshot.length === 1 ? 0 : cur.slotIndex,
+          activeLayout: undefined, livePhase: 'completed', usedLayouts: nextUsed,
+          result: res, variants: undefined, variantIndex: 0, status: 'done', error: undefined,
+        }
       })
     } catch (caught) {
       if (token !== operation.current) return
@@ -343,70 +730,163 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
     setBatchRunning(true)
     setError('')
     try {
-      const queue = snapshot.filter(item => {
-        if (forceAll) return true
-        if (item.mode === 'ai') return item.status !== 'done'
-        // 如果本批全是本机图，点主按钮直接全部再打乱一轮。
-        if (pendingAiCount === 0) return true
-        return item.status !== 'done'
-      })
+      const hasAi = snapshot.some(item => item.mode === 'ai')
+      // 纯本机批量：零网络、免费秒出。
+      if (!hasAi) {
+        for (const item of snapshot) {
+          if (token !== operation.current) return
+          patchItem(item.id, cur => ({ ...cur, status: 'running', error: undefined, compareOriginal: false }))
+          try {
+            const next = await runLocalItem(item)
+            if (token !== operation.current) { releaseResult(next); return }
+            patchItem(item.id, cur => {
+              releaseResult(cur.result)
+              return { ...cur, result: next, status: 'done', error: undefined }
+            })
+          } catch (caught) {
+            if (token !== operation.current) return
+            patchItem(item.id, cur => ({ ...cur, status: 'error', error: message(caught) }))
+          }
+        }
+        return
+      }
+
+      // 整批含 AI 图：全部 1~12 张（含已打乱的本机图 + 全部 AI 图）一次性归档为同一条左侧创作记录！
       const batchUsed: CoverShape[] = []
       const trimmedNotes = notes.trim()
-      for (let i = 0; i < queue.length; i++) {
+      const payload: ReorderBatchPayloadItem[] = []
+      const chosenLayouts = new Map<string, { layout: CoverShape; custom: boolean }>()
+
+      for (const item of snapshot) {
         if (token !== operation.current) return
-        const current = itemsRef.current.find(entry => entry.id === queue[i].id)
-        if (!current) continue
-        const orderIndex = itemsRef.current.findIndex(entry => entry.id === current.id) + 1
-        const picked = current.mode === 'ai' ? nextLayoutFor(current, batchUsed) : undefined
-        if (picked && !picked.custom) batchUsed.push(picked.layout)
-        setBatchProgress(picked
-          ? `正在重排第 ${orderIndex} / ${itemsRef.current.length} 张（${picked.custom ? '按要求创意重排' : layoutLabels[picked.layout]}）…`
-          : `正在重排第 ${orderIndex} / ${itemsRef.current.length} 张（${current.sheet.file.name}）…`)
-        patchItem(current.id, cur => ({ ...cur, status: 'running', activeLayout: picked?.layout, error: undefined, compareOriginal: false }))
-        try {
-          const next = current.mode === 'ai'
-            ? await runAiItem(current, picked!.layout, trimmedNotes)
-            : await runLocalItem(current)
-          if (token !== operation.current) { releaseResult(next); return }
-          patchItem(current.id, cur => {
-            releaseResult(cur.result)
-            const nextUsed = picked && !picked.custom
-              ? [...cur.usedLayouts.slice(-9), picked.layout]
-              : cur.usedLayouts
-            return { ...cur, activeLayout: undefined, usedLayouts: nextUsed, result: next, status: 'done', error: undefined }
+        if (item.sheet.file.size > 10 * 1024 * 1024) {
+          throw new Error(`「${item.sheet.file.name}」超过 10 MiB，请压缩后再提交批量重排。`)
+        }
+        const subject = await readSubject(item.sheet.file)
+        if (item.mode === 'ai') {
+          const picked = nextLayoutFor(item, batchUsed)
+          if (!picked.custom) batchUsed.push(picked.layout)
+          chosenLayouts.set(item.id, picked)
+          payload.push({
+            fileName: item.sheet.file.name,
+            engine: 'ai',
+            subject,
+            layout: buildAiLayout(picked.layout, trimmedNotes),
+            ratio: '1:1',
           })
-        } catch (caught) {
-          if (token !== operation.current) return
-          patchItem(current.id, cur => ({ ...cur, activeLayout: undefined, status: 'error', error: message(caught) }))
+        } else {
+          let localRes = item.result
+          if (forceAll || !localRes) {
+            localRes = await runLocalItem(item)
+            if (token !== operation.current) { releaseResult(localRes); return }
+            patchItem(item.id, cur => {
+              releaseResult(cur.result)
+              return { ...cur, result: localRes, status: 'done', error: undefined }
+            })
+          }
+          const localDataUrl = await urlToDataUrl(localRes.url)
+          payload.push({
+            fileName: item.sheet.file.name,
+            engine: item.mode,
+            subject,
+            localResult: localDataUrl,
+            count: localRes.count,
+          })
         }
       }
-    } finally {
-      if (token === operation.current) {
-        setBatchRunning(false)
-        setBatchProgress('')
+
+      if (token !== operation.current) return
+      const runStart = Date.now()
+      setBatchRecordId('')
+      setBatchRunNonce(n => n + 1)
+      setItems(list => list.map((cur, idx) => {
+        if (cur.mode !== 'ai') return { ...cur, slotIndex: idx, compareOriginal: false }
+        const picked = chosenLayouts.get(cur.id)
+        return {
+          ...cur,
+          slotIndex: idx,
+          status: 'running',
+          activeLayout: picked?.layout,
+          livePhase: 'queued',
+          liveStartedAt: runStart,
+          runNonce: (cur.runNonce ?? 0) + 1,
+          error: undefined,
+          compareOriginal: false,
+        }
+      }))
+
+      const record = await props.generate({ batch: payload })
+      if (token !== operation.current) return
+      setBatchRecordId(record.id)
+
+      if (record.reorderBatch && record.reorderBatch.length === snapshot.length) {
+        setItems(list => list.map((cur, idx) => {
+          const slot = record.reorderBatch![idx]
+          const res = slotToResult(record.id, slot)
+          if (cur.mode !== 'ai') {
+            return { ...cur, recordId: record.id, slotIndex: idx, ...(res ? { result: res } : {}) }
+          }
+          const picked = chosenLayouts.get(cur.id)
+          const nextUsed = picked && !picked.custom ? [...cur.usedLayouts.slice(-9), picked.layout] : cur.usedLayouts
+          if (res) {
+            releaseResult(cur.result)
+            return {
+              ...cur, recordId: record.id, slotIndex: idx, activeLayout: undefined, livePhase: 'completed',
+              usedLayouts: nextUsed, result: res, variants: undefined, variantIndex: 0, status: 'done', error: undefined,
+            }
+          }
+          return {
+            ...cur, recordId: record.id, slotIndex: idx, activeLayout: undefined,
+            status: 'error', error: slot.error || record.error || '这张图片重排未成功',
+          }
+        }))
+      } else {
+        // 兼容简化单图模拟后端
+        let imgCursor = 0
+        setItems(list => list.map((cur, idx) => {
+          if (cur.mode !== 'ai') return { ...cur, recordId: record.id, slotIndex: idx }
+          const picked = chosenLayouts.get(cur.id)
+          const img = record.images[imgCursor++] ?? record.images[0]
+          if (!img) return { ...cur, activeLayout: undefined, status: 'error', error: record.error || '模型未返回图片。' }
+          releaseResult(cur.result)
+          const nextUsed = picked && !picked.custom ? [...cur.usedLayouts.slice(-9), picked.layout] : cur.usedLayouts
+          return {
+            ...cur, recordId: record.id, slotIndex: idx, activeLayout: undefined, livePhase: 'completed',
+            usedLayouts: nextUsed,
+            result: { url: img.url, engine: 'ai', recordId: record.id, layout: picked?.layout, customLayout: picked?.custom, metadata: img.metadata, blobUrl: false },
+            status: 'done', error: undefined,
+          }
+        }))
       }
+    } catch (caught) {
+      if (token !== operation.current) return
+      const msg = message(caught)
+      setError(msg)
+      setItems(list => list.map(cur => cur.status === 'running' ? { ...cur, activeLayout: undefined, status: 'error', error: msg } : cur))
+    } finally {
+      if (token === operation.current) setBatchRunning(false)
     }
   }
 
   function switchItemMode(item: BatchItem, nextMode: EngineMode): void {
     if (locked || item.mode === nextMode) return
     setError('')
+    setBatchRecordId('')
     if (nextMode === 'ai') {
       patchItem(item.id, cur => {
         releaseResult(cur.result)
-        return { ...cur, mode: 'ai', editingGrid: false, result: undefined, status: 'idle', error: undefined, compareOriginal: false }
+        return { ...cur, recordId: undefined, slotIndex: undefined, mode: 'ai', editingGrid: false, result: undefined, status: 'idle', error: undefined, compareOriginal: false }
       })
       return
     }
     if (nextMode === 'local-rows' && item.sheet.rowSheet.confident) {
-      patchItem(item.id, cur => ({ ...cur, mode: 'local-rows', editingGrid: false }))
+      patchItem(item.id, cur => ({ ...cur, recordId: undefined, slotIndex: undefined, mode: 'local-rows', editingGrid: false }))
       void processSingle(item.id, item.grid, 'local-rows')
       return
     }
-    // 切换为本机分格：如果原本未识别出行列，默认给 3×3 并展开分格微调器，避免空白卡死。
     const nextGrid = gridCount(item.grid) >= 2 ? item.grid : { x: evenCuts(3), y: evenCuts(3) }
     const openEditor = !item.sheet.initial.confident
-    patchItem(item.id, cur => ({ ...cur, mode: 'local-grid', grid: nextGrid, editingGrid: openEditor }))
+    patchItem(item.id, cur => ({ ...cur, recordId: undefined, slotIndex: undefined, mode: 'local-grid', grid: nextGrid, editingGrid: openEditor }))
     if (!openEditor) void processSingle(item.id, nextGrid, 'local-grid')
     else {
       patchItem(item.id, cur => {
@@ -488,7 +968,17 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
       if (showOriginal && item.id === focusItemId) {
         gallery.push({ id: item.id + '-orig', src: item.sheet.url, title: `#${num} 原图 · ${item.sheet.file.name}`, downloadName: item.sheet.file.name })
       }
-      if (item.result) {
+      if (item.variants && item.variants.length > 1) {
+        item.variants.forEach((variant, vIdx) => {
+          if (item.id === focusItemId && !showOriginal && vIdx === (item.variantIndex ?? 0)) startIndex = gallery.length
+          gallery.push({
+            id: `${item.id}-res-${vIdx}`,
+            src: variant.url,
+            title: `#${num} AI 重排 (${vIdx + 1}/${item.variants!.length}) · ${item.sheet.file.name}`,
+            downloadName: `${String(num).padStart(2, '0')}_${titleOf(item.sheet.file)}_重排_${vIdx + 1}.png`,
+          })
+        })
+      } else if (item.result) {
         if (item.id === focusItemId && !showOriginal) startIndex = gallery.length
         gallery.push({
           id: item.id + '-res',
@@ -502,7 +992,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
   }
 
   const primaryLabel = batchRunning
-    ? (batchProgress || '正在批量重排…')
+    ? `正在批量重排（已完成 ${aiDoneCount} / ${aiItems.length} 张 AI）…`
     : pendingAiCount > 0
       ? (aiItems.length === items.length
         ? `开始批量重排（${pendingAiCount} 张 AI）`
@@ -532,7 +1022,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
           <img src={exampleAfter} alt="" />
         </div>
         <h2>一次上传 1～12 张贴纸图，自动识别并一一对应创意重排</h2>
-        <p>支持套图整组拖入：整齐平铺图本机免费秒切打乱；错综叠放/主图保持人物不变，由 AI 自动随机重塑新颖有设计感的版式（银杏折扇、花环、新月、云朵、拱门、瀑布流等），批内不撞款。</p>
+        <p>支持套图整组拖入：整齐平铺图本机免费秒切打乱；错综叠放/主图保持人物不变，由 AI 自动随机重塑新颖有设计感的版式（银杏折扇、花环、新月、云朵、拱门、瀑布流等），批内不撞款且整组统一归档。</p>
         <div className={css.actions}>
           <button className={css.primary} type="button" onClick={() => input.current?.click()} disabled={locked}>
             {loadingFiles ? <><LoaderCircle size={17} className={css.spin} />正在识别…</> : <><Upload size={17} />选择贴纸图片（可多选）</>}
@@ -688,7 +1178,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             </button>
             <small className={css.dockHint}>
               {aiItems.length > 0
-                ? '进几张出几张、顺序一一对应 · 叠放图建议在顶部选用 GPT 生图模型（自动去除促销角标）'
+                ? '进几张出几张、整组归档为 1 条记录 · 叠放图建议在顶部选用 GPT 生图模型（自动去除促销角标）'
                 : '本机像素级切块重排，零失真、零额度消耗 · 点左栏「新创作」可随时开启下一组'}
             </small>
           </div>
@@ -698,7 +1188,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
         <article className={css.card}>
           <div className={css.header}>
             <h3>重排结果（{readyItems.length} / {items.length} 张）</h3>
-            {batchRunning && batchProgress && <span className={css.progressPill}><LoaderCircle size={13} className={css.spin}/>{batchProgress}</span>}
+            {batchRunning && <span className={css.progressPill}><LoaderCircle size={13} className={css.spin}/>正在并行重排（已完成 {readyItems.length} / {items.length} 张）</span>}
             <div className={css.headerRight}>
               <button type="button" className={css.downloadBtn} disabled={!readyItems.length || locked} onClick={() => { void downloadAll() }}>
                 <Download size={14}/>{saving ? '正在打包…' : readyItems.length > 1 ? `全部下载（${readyItems.length} 张）` : '下载图片'}
@@ -706,21 +1196,49 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             </div>
           </div>
 
+          {showBatchBanner ? (
+            <div className={css.batchBanner}>
+              <StudioProgressBar
+                mode="direct"
+                variant="banner"
+                phase="generating"
+                runKey={`reorder-batch-${batchRecordId || batchRunNonce}`}
+                startedAt={pendingRecord?.progress?.startedAt}
+                badge={`AI 总进度 ${aiDoneCount} / ${aiItems.length} 张`}
+                model={pendingRecord?.progress?.model}
+                done={aiDoneCount}
+                total={aiItems.length}
+                stages={aiBatchStages}
+              />
+            </div>
+          ) : null}
+
           <div className={items.length === 1 ? css.singleGrid : css.resultGrid} data-reorder-results="">
             {items.map((item, idx) => {
               const orderNum = idx + 1
               const shown = item.compareOriginal ? item.sheet.url : item.result?.url
               const isAi = item.mode === 'ai'
+              const itemPhase = stageToProgressPhase(item.livePhase ?? pendingRecord?.progress?.phase)
+              const layoutBadge = notes.trim()
+                ? '按要求自定义'
+                : (item.activeLayout ? layoutLabels[item.activeLayout] : '创意随机')
+              const isBusyAi = item.status === 'running' && isAi
+              const stageClass = items.length === 1
+                ? `${css.stageSingle}${isBusyAi ? ` ${css.stageSingleBusy}` : ''}`
+                : `${css.stageTile}${isBusyAi ? ` ${css.stageTileBusy}` : ''}`
+
               return <section key={item.id} className={css.resultItem} data-result-item={orderNum}>
                 <div className={css.resultItemHead}>
                   <span className={css.resultOrder}>#{orderNum}</span>
                   <strong title={item.sheet.file.name}>{item.sheet.file.name}</strong>
                   <span className={item.result?.engine === 'ai' || (isAi && !item.result) ? css.modeAi : css.modeLocal}>
-                    {item.result
-                      ? (item.result.engine === 'ai'
-                        ? (item.result.customLayout ? 'AI · 自定义排版' : `AI · ${item.result.layout ? layoutLabels[item.result.layout] : '已重排'}`)
-                        : `本机已打乱 · ${item.result.count} 贴`)
-                      : isAi ? '待 AI 创意重排' : '待分格确认'}
+                    {item.status === 'running'
+                      ? (isAi ? 'AI 创意重排中…' : '本机打乱中…')
+                      : item.result
+                        ? (item.result.engine === 'ai'
+                          ? (item.result.customLayout ? 'AI · 自定义排版' : `AI · ${item.result.layout ? layoutLabels[item.result.layout] : '已重排'}`)
+                          : `本机已打乱${item.result.count ? ` · ${item.result.count} 贴` : ''}`)
+                        : isAi ? '待 AI 创意重排' : '待分格确认'}
                   </span>
                   <div className={css.resultHeadBtns}>
                     {item.result && (
@@ -738,17 +1256,40 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                   </div>
                 </div>
 
-                <div className={items.length === 1 ? css.stageSingle : css.stageTile}>
+                <div className={stageClass}>
                   {item.status === 'running' ? (
-                    <div className={css.wait} role="status">
-                      <LoaderCircle className={css.spin} size={24}/>
-                      <strong>{isAi ? '正在用 AI 创意重排…' : '正在本机切块打乱…'}</strong>
-                      <span>{isAi
-                        ? (notes.trim()
-                          ? '人物不变，按你的补充要求重塑整体版式'
-                          : `人物不变，按「${item.activeLayout ? layoutLabels[item.activeLayout] : '创意随机'}」重塑构图与层次`)
-                        : '原像素无损换位中'}</span>
-                    </div>
+                    isAi ? (
+                      items.length === 1 ? (
+                        <div className={css.progressStage}>
+                          <StudioProgressBar
+                            mode="direct"
+                            variant="card"
+                            phase={itemPhase}
+                            runKey={`reorder-${item.id}-${item.runNonce ?? 0}`}
+                            startedAt={item.liveStartedAt ?? pendingRecord?.progress?.startedAt}
+                            badge={layoutBadge}
+                            model={pendingRecord?.progress?.model}
+                            done={0}
+                            total={1}
+                          />
+                        </div>
+                      ) : (
+                        <div className={css.progressStage}>
+                          <StudioTileProgress
+                            phase={itemPhase}
+                            badge={layoutBadge}
+                            startedAt={item.liveStartedAt ?? pendingRecord?.progress?.startedAt}
+                            runKey={`reorder-tile-${item.id}-${item.runNonce ?? 0}`}
+                          />
+                        </div>
+                      )
+                    ) : (
+                      <div className={css.wait} role="status">
+                        <LoaderCircle className={css.spin} size={24}/>
+                        <strong>正在本机切块打乱…</strong>
+                        <span>原像素无损换位中</span>
+                      </div>
+                    )
                   ) : item.status === 'error' ? (
                     <div className={css.wait} role="alert">
                       <p className={css.error}>{item.error || '这张图片重排未成功'}</p>
@@ -774,6 +1315,18 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                     </div>
                   )}
                 </div>
+
+                {item.variants && item.variants.length > 1 && (
+                  <div className={css.variantThumbs} aria-label="同组重排版本">
+                    {item.variants.map((variant, vIdx) => (
+                      <button key={variant.url} type="button" aria-label={`查看第 ${vIdx + 1} 张重排`}
+                        aria-pressed={vIdx === (item.variantIndex ?? 0) && !item.compareOriginal}
+                        onClick={() => patchItem(item.id, cur => ({ ...cur, result: variant, variantIndex: vIdx, compareOriginal: false }))}>
+                        <img src={variant.url} alt="" />
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 <div className={css.resultItemFoot}>
                   <small className={css.metaText} title={item.result?.metadata ? metadataHint(item.result.metadata) : undefined}>
