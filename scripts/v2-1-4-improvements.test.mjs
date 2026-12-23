@@ -182,6 +182,21 @@ test('左侧创作分组全链路持久化，删除分组保留创作，移动�
   assert.equal(afterDelete.length, 0)
   const ungrouped = await f2.workflow.get(created.id)
   assert.equal(ungrouped.groupId, undefined)
+
+  // 四个工作台（羊毛毡 / 绣绷 / 贴纸排版 / 挂饰）分组彼此隔离，同名不冲突，禁止跨工作台移入
+  const feltG = await f2.workflow.createGroup('爆款分类', 'felt')
+  const hoopG = await f2.workflow.createGroup('爆款分类', 'hoop')
+  const charmG = await f2.workflow.createGroup('银饰主图', 'charm')
+  assert.equal((await f2.workflow.listGroups('felt')).length, 1)
+  assert.equal((await f2.workflow.listGroups('hoop')).length, 1)
+  assert.equal((await f2.workflow.listGroups('charm')).length, 1)
+  assert.equal((await f2.workflow.listGroups('reorder')).length, 0)
+  await assert.rejects(() => f2.workflow.moveToGroup(created.id, hoopG[0].id), /目标分组不存在/)
+  const movedFelt = await f2.workflow.moveToGroup(created.id, feltG[0].id)
+  assert.equal(movedFelt.groupId, feltG[0].id)
+  await f2.workflow.deleteGroup(charmG[0].id, 'charm')
+  assert.equal((await f2.workflow.listGroups('charm')).length, 0)
+  assert.equal((await f2.workflow.listGroups('hoop')).length, 1)
   f2.workflow.dispose()
 })
 

@@ -215,6 +215,8 @@ export interface CreationGroup {
   id: string
   name: string
   createdAt: number
+  /** 所属工作台；缺省表示羊毛毡（兼容历史 groups.json）。 */
+  scope?: import('../studios/registry.ts').WorkroomId
 }
 export const ETSY_API = '/api/dsh-imagegen/etsy'
 export const emptyStage = (): Stage => ({ status: 'queued', attempts: 0 })

@@ -67,7 +67,7 @@ test('绣绷界面｜选材、粘贴、上传、历史复用、失败提示、�
     }
     await generate.waitFor()
     assert.equal(await generate.isDisabled(), true)
-    for (const [name, count] of [['绣绷底布', 12], ['顶部蝴蝶结', 4], ['绣绷拍摄背景', 4], ['绣绷形状', 3], ['图案风格', 2], ['图案范围', 3]]) {
+    for (const [name, count] of [['绣绷底布', 12], ['顶部蝴蝶结', 5], ['绣绷拍摄背景', 4], ['绣绷形状', 3], ['图案风格', 2], ['图案范围', 3]]) {
       const group = page.getByRole('group', { name, exact: true })
       assert.equal(await group.locator('button').count(), count)
       assert.equal(await group.locator('[aria-pressed=true]').count(), 1)
@@ -82,7 +82,11 @@ test('绣绷界面｜选材、粘贴、上传、历史复用、失败提示、�
     assert.ok(await generate.isDisabled())
     await page.evaluate(() => window.pasteTest())
     await button('移除主体图').waitFor()
+    await button('不带蝴蝶结').click()
+    assert.equal(await page.locator('[data-hoop-preview-bow]').count(), 0)
+    await screenshot('绣绷无蝴蝶结模板')
     for (const name of ['圆形','写实','8 号 芥黄格','A 款 碎花欧根纱','浅色墙板','头肩像']) await button(name).click()
+    assert.equal(await page.locator('[data-hoop-preview-bow="floral"]').count(), 1)
     await page.getByLabel('绣字', { exact: true }).fill('Cookie')
     await page.getByLabel('绣绷生成数量').fill('2')
     await page.getByLabel('刺绣点缀').selectOption('daisy')

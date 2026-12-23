@@ -87,6 +87,15 @@ function Ribbon({ bow }: { bow: Bow }): React.JSX.Element {
 }
 
 export function BowSwatch({ bow }: { bow: Bow }): React.JSX.Element {
+  if (bow === 'none') {
+    return <svg aria-hidden="true" viewBox="0 0 120 72" height="100%" width="100%">
+      <path d="M22 68Q60 40 98 68" fill="none" stroke="#9e6637" strokeWidth="9" strokeLinecap="round" />
+      <path d="M22 68Q60 40 98 68" fill="none" stroke="#4d2812" strokeWidth="1.8" strokeDasharray="4 4" strokeLinecap="round" opacity=".7" />
+      <path d="M51 39Q44 21 60 20Q76 21 69 39Z" fill="none" stroke="#6f5634" strokeWidth="4.2" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M51 39Q44 21 60 20Q76 21 69 39" fill="none" stroke="#e9cf9a" strokeWidth="1.2" strokeDasharray="1.5 3" />
+      <path d="M47 41H73M60 40V51" stroke="#5b462a" strokeWidth="5.2" strokeLinecap="round" />
+    </svg>
+  }
   return <svg aria-hidden="true" viewBox="-96 -34 192 108" height="100%" width="100%">
     <g style={{ filter: 'drop-shadow(0 3px 3px #36280d55)' }}><Ribbon bow={bow} /></g>
   </svg>
@@ -127,7 +136,8 @@ export function HoopPreview({ settings }: { settings: HoopSettings }): React.JSX
       ? <path d={OCTAGON_PATH} fill={fill} stroke={stroke} strokeWidth={strokeWidth} strokeDasharray={dash} opacity={opacity} strokeLinejoin="round" />
       : <ellipse cx="200" cy="205" rx={rx} ry="138" fill={fill} stroke={stroke} strokeWidth={strokeWidth} strokeDasharray={dash} opacity={opacity} />
 
-  return <svg role="img" aria-label={`选材模板，${m.shape.label}，${m.fabric.label}底布，${m.bow.label}蝴蝶结，${m.scene.label}`} viewBox="0 0 400 380" width="100%" height="100%">
+  const bowDesc = settings.bow === 'none' ? '不带蝴蝶结' : `${m.bow.label}蝴蝶结`
+  return <svg role="img" aria-label={`选材模板，${m.shape.label}，${m.fabric.label}底布，${bowDesc}，${m.scene.label}`} viewBox="0 -8 400 388" width="100%" height="100%">
     <Weave id={id('fabric')} fabric={m.fabric} />
     <defs>
       <linearGradient id={id('timber')} x1=".12" y1=".04" x2=".65" y2="1">
@@ -142,11 +152,13 @@ export function HoopPreview({ settings }: { settings: HoopSettings }): React.JSX
     </defs>
     {settings.scene === 'hand' && <path d="M32 380Q38 341 49 320L25 274Q24 253 56 254L91 259L131 319L108 380" fill="#dcaa8a" />}
     <g style={{ filter: 'drop-shadow(2px 7px 6px #3f281731) drop-shadow(1px 2px 1px #40240d33)' }}>
-      <g stroke={url('metal')} strokeLinecap="round" fill="none">
-        <path d="M187 52Q175 32 200 31Q225 32 213 52Z" strokeWidth="5"/>
-        <path d="M187 52Q175 32 200 31Q225 32 213 52" stroke="#ead09b" strokeDasharray="1 3" opacity=".8" />
-        <path d="M182 54H218M200 52V68" strokeWidth="7" />
-      </g>
+      {settings.bow === 'none' && (
+        <g stroke={url('metal')} strokeLinecap="round" fill="none">
+          <path d="M187 52Q175 32 200 31Q225 32 213 52Z" strokeWidth="5"/>
+          <path d="M187 52Q175 32 200 31Q225 32 213 52" stroke="#ead09b" strokeDasharray="1 3" opacity=".8" />
+          <path d="M182 54H218M200 52V68" strokeWidth="7" />
+        </g>
+      )}
       {renderFrame(url('fabric'))}
       {renderFrame(url('fabricgrain'))}
       {renderFrame(url('light'), '#5a3118', 13)}
@@ -166,9 +178,11 @@ export function HoopPreview({ settings }: { settings: HoopSettings }): React.JSX
       </g>
     )}
     {settings.name && <text x="200" y="302" textAnchor="middle" fontFamily="'Segoe Print','KaiTi',cursive" fontSize={Math.min(20, 204 / Math.max(1, Array.from(settings.name).length))} fill={light ? '#fff5d9' : '#3f3327'}>{settings.name}</text>}
-    <g transform={`translate(200 ${oct ? 70 : 68}) scale(${settings.shape === 'round' ? 1.06 : .94}) rotate(-2)`} style={{ filter: 'drop-shadow(1px 4px 3px #38281653)' }}>
-      <Ribbon bow={settings.bow} />
-    </g>
+    {settings.bow !== 'none' && (
+      <g data-hoop-preview-bow={settings.bow} transform={`translate(200 ${oct ? 56 : 55}) scale(${settings.shape === 'round' ? 1.04 : .94}) rotate(-2)`} style={{ filter: 'drop-shadow(1px 4px 3px #38281653)' }}>
+        <Ribbon bow={settings.bow} />
+      </g>
+    )}
     {settings.scene === 'hand' && <path d={`M32 380Q37 338 40 332Q23 290 ${191 - rx} 249Q${213 - rx} 242 ${209 - rx} 259Q${200 - rx} 282 97 324L84 380Z`} fill="#e8bda2" />}
   </svg>
 }

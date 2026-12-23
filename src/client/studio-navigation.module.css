@@ -25,7 +25,7 @@
 .tabs button,.tools>button,.shelf button,.itemTools a {
   border:0;font:inherit;color:inherit;cursor:pointer;background:transparent;padding:0;box-sizing:border-box;
 }
-.tabs button {position:relative;justify-content:center;gap:7px;min-width:92px;padding:9px 15px;line-height:18px;color:var(--yc-muted);font-size:14px;font-weight:550;border-radius:9px;white-space:nowrap}
+.tabs button {position:relative;justify-content:center;gap:6px;min-width:80px;padding:8px 13px;line-height:18px;color:var(--yc-muted);font-size:13.5px;font-weight:550;border-radius:9px;white-space:nowrap}
 .tabs button:hover {background:var(--yc-surface);color:var(--yc-ink)}
 .tabs button[aria-pressed=true],.shelf .new {background:var(--yc-green);color:#fff;box-shadow:0 2px 4px #1446381c}
 .dot {height:6px;width:6px;border-radius:50%;background:#d89b4d;position:absolute;right:6px;top:6px}
@@ -52,17 +52,17 @@
 .entry small {display:block;margin-top:3px;font-size:10px;color:var(--yc-muted)}
 .itemTools {flex-direction:column;color:var(--yc-muted)}
 .itemTools button,.itemTools a {display:grid;place-items:center;border-radius:4px;width:23px;height:23px}
-@container workrooms (max-width:970px) {
-  .header {padding:11px 14px;gap:9px}
-  .tabs button {padding:8px 12px;min-width:76px;font-size:13px}
+@container workrooms (max-width:1060px) {
+  .header {padding:11px 14px;gap:8px}
+  .tabs button {padding:7px 10px;min-width:66px;font-size:12.5px;gap:5px}
   .identity strong {font-size:16px}
   .mark {width:34px;height:34px}
   .tools {gap:5px}
 }
-@container workrooms (max-width:795px) {
+@container workrooms (max-width:860px) {
   .header {flex-wrap:wrap}
   .tabs {order:3;flex:1 0 100%;box-sizing:border-box}
-  .tabs button {flex:1;padding:7px}
+  .tabs button {flex:1;padding:7px 4px;min-width:0}
   .aux {padding:0 12px 12px}
 }
 @container workrooms (max-width:460px) {

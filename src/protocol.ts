@@ -8,7 +8,7 @@
 export const IMAGEGEN_SETTINGS_NAMESPACE = 'dsh-imagegen'
 
 /** Published package version shared by the host updater and the client UI. */
-export const PLUGIN_VERSION = '2.1.9-etsy'
+export const PLUGIN_VERSION = '2.1.10-etsy'
 // 在正式版后加修订号用于本地试装，后续正式包会自动隐藏测试标记。
 export const LOCAL_STUDIO_PREVIEW = /-etsy\.\d+$/.test(PLUGIN_VERSION)
 

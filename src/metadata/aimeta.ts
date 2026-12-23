@@ -1,9 +1,9 @@
 /**
  * 改编自 muqadasejaz/AIMetaScrubber，MIT，Copyright (c) 2026 Muqadas Ejaz。
  * 来源：index.html 的 kind / strip / crc / chunk；固定提交见同目录 UPSTREAM.md。
- * 扩展：严格边界检查、署名保留、跨格式 EXIF、C2PA 与 AI 来源标识移除及明确处理结果。
+ * 扩展：核心图像结构校验、跨格式 EXIF 容错清理、C2PA/AI 标识/文本注释剥离、尾随字节截断与色彩配置保护。
  */
-import { ascii, cat, check, crc32, encoder, jpegSegment, latin, pngChunk, riffChunk, same, utf8, view } from './binary.ts'
+import { ascii, cat, check, crc32, encoder, jpegSegment, latin, pngChunk, riffChunk, same, view } from './binary.ts'
 import { cleanExif } from './exif.ts'
 import { cleanPhotoshop, cleanXmp } from './rights.ts'
 
@@ -20,41 +20,50 @@ export function imageKind(b: Uint8Array): 'jpeg' | 'png' | 'webp' | undefined {
 const empty = new Uint8Array()
 const xmpHead = encoder.encode('http://ns.adobe.com/xap/1.0/\0')
 const starts = (b: Uint8Array, prefix: Uint8Array): boolean => b.length >= prefix.length && same(b.subarray(0, prefix.length), prefix)
-async function inflate(data: Uint8Array): Promise<Uint8Array> {
+async function inflate(data: Uint8Array): Promise<Uint8Array | undefined> {
   const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate')).getReader()
   const parts: Uint8Array[] = []; let size = 0
   try {
-    while (true) { const r = await reader.read(); if (r.done) break; size += r.value.length; check(size <= 4 * 1024 * 1024, '压缩元数据过大，未导出'); parts.push(r.value) }
-  } finally { await reader.cancel().catch(() => {}) }
+    while (true) {
+      const r = await reader.read()
+      if (r.done) break
+      size += r.value.length
+      if (size > 4 * 1024 * 1024) return undefined
+      parts.push(r.value)
+    }
+  } catch {
+    return undefined
+  } finally {
+    await reader.cancel().catch(() => {})
+  }
   return cat(...parts)
 }
 async function pngText(type: string, b: Uint8Array): Promise<{ output?: Uint8Array }> {
   const zero = b.indexOf(0)
-  check(zero > 0 && zero <= 79, 'PNG 文本字段无效，未导出')
+  // 键名无效、超长、旧式 raw profile 或所有普通作者/来源/版权文本块一律直接剥离，防止 AI 标识逃逸或阻断导出。
+  if (zero <= 0 || zero > 79) return {}
   const key = latin.decode(b.subarray(0, zero))
-  let text: Uint8Array
+  if (!/^XML:com\.adobe\.xmp$/i.test(key)) return {}
+  let text: Uint8Array | undefined
   if (type === 'tEXt') text = b.subarray(zero + 1)
-  else if (type === 'zTXt') { check(b[zero + 1] === 0); text = await inflate(b.subarray(zero + 2)) }
-  else {
-    check((b[zero + 1] === 0 || b[zero + 1] === 1) && b[zero + 2] === 0)
-    const languageEnd = b.indexOf(0, zero + 3), translatedEnd = b.indexOf(0, languageEnd + 1)
-    check(languageEnd >= zero + 3 && translatedEnd >= languageEnd + 1)
+  else if (type === 'zTXt') {
+    if (b[zero + 1] !== 0) return {}
+    text = await inflate(b.subarray(zero + 2))
+  } else {
+    if ((b[zero + 1] !== 0 && b[zero + 1] !== 1) || b[zero + 2] !== 0) return {}
+    const languageEnd = b.indexOf(0, zero + 3), translatedEnd = languageEnd >= 0 ? b.indexOf(0, languageEnd + 1) : -1
+    if (languageEnd < zero + 3 || translatedEnd < languageEnd + 1) return {}
     text = b[zero + 1] ? await inflate(b.subarray(translatedEnd + 1)) : b.subarray(translatedEnd + 1)
   }
-  if (/^(author|artist|copyright|creator|credit|rights|license|licence|attribution|disclaimer|source)$/i.test(key)) return { output: pngChunk(type, b) }
-  if (/^XML:com\.adobe\.xmp$/i.test(key)) {
-    const cleaned = cleanXmp(text)
-    return { output: cleaned ? pngChunk('iTXt', cat(encoder.encode('XML:com.adobe.xmp'), new Uint8Array(5), cleaned)) : undefined }
-  }
-  // ImageMagick 也会把 EXIF / IPTC 编码进文本块；未知原始 profile 不静默删除署名。
-  if (/raw profile type (exif|iptc|xmp)/i.test(key)) throw new Error('PNG 含旧式原始元数据 profile，无法保证署名完整，未导出')
-  return {}
+  if (!text) return {}
+  const cleaned = cleanXmp(text)
+  return { output: cleaned ? pngChunk('iTXt', cat(encoder.encode('XML:com.adobe.xmp'), new Uint8Array(5), cleaned)) : undefined }
 }
 async function parsePng(b: Uint8Array): Promise<Piece[]> {
   const pieces: Piece[] = [{ start: 0, original: b.subarray(0, 8), output: b.subarray(0, 8), kind: 'signature' }]
   let offset = 8, ended = false, image = false
   while (offset < b.length) {
-    check(!ended && offset + 12 <= b.length)
+    check(offset + 12 <= b.length)
     const length = view(b).getUint32(offset), end = offset + 12 + length
     check(end <= b.length)
     const type = ascii(b.subarray(offset + 4, offset + 8)), data = b.subarray(offset + 8, end - 4), original = b.subarray(offset, end)
@@ -63,16 +72,21 @@ async function parsePng(b: Uint8Array): Promise<Piece[]> {
     else check(type !== 'IHDR')
     if (type === 'IDAT') image = true
     if (type === 'IEND') { check(length === 0 && image); ended = true }
-    let output: Uint8Array = original, issue: string | undefined
+    let output: Uint8Array = original
+    // 元数据块清理发生任何解析/解压异常时直接丢弃该块（output = empty），既不阻断导出也不原样残留。
     try {
-    if (type === 'caBX') output = empty
-    else if (['tEXt', 'zTXt', 'iTXt'].includes(type)) { const clean = await pngText(type, data); output = clean.output ?? empty }
-    else if (type === 'eXIf') { const clean = cleanExif(data); output = clean ? pngChunk(type, clean) : empty }
-    else if (type === 'tIME') output = empty
-    } catch (error) { issue = error instanceof Error ? error.message : String(error); output = original }
-    // 未识别块原样保留，避免破坏 APNG、HDR、色彩配置及未来扩展；caBX 为 C2PA 凭证块，直接移除。
-    pieces.push({ start: offset, original, output, issue, kind: type })
+      if (type === 'caBX') output = empty
+      else if (['tEXt', 'zTXt', 'iTXt'].includes(type)) { const clean = await pngText(type, data); output = clean.output ?? empty }
+      else if (type === 'eXIf') { const clean = cleanExif(data); output = clean ? pngChunk(type, clean) : empty }
+      else if (type === 'tIME') output = empty
+    } catch { output = empty }
+    // 未识别块原样保留，避免破坏 APNG、HDR、色彩配置（iCCP/sRGB/gAMA/cHRM/pHYs）及未来扩展。
+    pieces.push({ start: offset, original, output, kind: type })
     offset = end
+    if (ended) {
+      if (offset < b.length) pieces.push({ start: offset, original: b.subarray(offset), output: empty, kind: 'trailing' })
+      break
+    }
   }
   check(ended, 'PNG 缺少结束数据块，未导出')
   return pieces
@@ -91,18 +105,18 @@ function parseJpeg(b: Uint8Array): Piece[] {
     check(length >= 2 && end <= b.length)
     const original = b.subarray(start, end), data = b.subarray(dataStart, end)
     if ([0xc0, 0xc1, 0xc2].includes(marker)) { check(data.length >= 6 && view(data).getUint16(1) && view(data).getUint16(3)); hasFrame = true }
-    let output: Uint8Array = original, issue: string | undefined
+    let output: Uint8Array = original
+    // 元数据段解析或重建异常时直接整段丢弃，保护 APP2 ICC、APP14 与核心扫描图像数据。
     try {
-    if (marker === 0xe1 && starts(data, encoder.encode('Exif\0\0'))) { const clean = cleanExif(data); output = clean ? jpegSegment(marker, clean) : empty }
-    else if (marker === 0xe1 && starts(data, xmpHead)) { const text = data.subarray(xmpHead.length); const clean = cleanXmp(text); output = clean ? jpegSegment(marker, cat(xmpHead, clean)) : empty }
-    else if (marker === 0xe1 && ascii(data.subarray(0, 34)).startsWith('http://ns.adobe.com/xmp/extension/')) {
-      throw new Error('JPEG 含扩展 XMP，无法保证署名完整，未导出')
-    } else if (marker === 0xed) { const clean = cleanPhotoshop(data); output = clean ? jpegSegment(marker, clean) : empty }
-    else if (marker === 0xfe && !/copyright|\bcopyleft\b|\bauthor\b|\bartist\b|\bcredit\b|\blicen[cs]e\b|版权所有|作者|©/i.test(latin.decode(data))) output = empty
-    else if (marker >= 0xe1 && marker <= 0xef && ![0xe2, 0xee].includes(marker)) output = empty
-    } catch (error) { issue = error instanceof Error ? error.message : String(error); output = original }
+      if (marker === 0xe1 && starts(data, encoder.encode('Exif\0\0'))) { const clean = cleanExif(data); output = clean ? jpegSegment(marker, clean) : empty }
+      else if (marker === 0xe1 && starts(data, xmpHead)) { const text = data.subarray(xmpHead.length); const clean = cleanXmp(text); output = clean ? jpegSegment(marker, cat(xmpHead, clean)) : empty }
+      else if (marker === 0xe1 && ascii(data.subarray(0, 34)).startsWith('http://ns.adobe.com/xmp/extension/')) output = empty
+      else if (marker === 0xed) { const clean = cleanPhotoshop(data); output = clean ? jpegSegment(marker, clean) : empty }
+      else if (marker === 0xfe) output = empty
+      else if (marker >= 0xe1 && marker <= 0xef && ![0xe2, 0xee].includes(marker)) output = empty
+    } catch { output = empty }
     // APP2 包括 ICC / MPF / HDR 增益图定位；整体保留，避免损伤多图和色彩解释。APP11（JUMBF）为 C2PA 凭证，随其他 APPn 一并移除。
-    pieces.push({ start, original, output, issue, kind: `APP${marker - 0xe0}` })
+    pieces.push({ start, original, output, kind: `APP${marker - 0xe0}` })
     offset = end
     if (marker === 0xda) {
       hasScan = true; const scanStart = offset
@@ -120,25 +134,29 @@ function parseJpeg(b: Uint8Array): Piece[] {
   return pieces
 }
 function parseWebp(b: Uint8Array): Piece[] {
-  check(view(b).getUint32(4, true) + 8 === b.length, 'WebP 文件长度不一致，未导出')
+  check(b.length >= 12, 'WebP 图像数据不完整，未导出')
+  const declaredEnd = view(b).getUint32(4, true) + 8
+  // 文件短于 RIFF 声明长度视为截断坏图；尾部多余填充/尾随字节自动截断丢弃。
+  check(declaredEnd >= 12 && declaredEnd <= b.length, 'WebP 文件长度不一致，未导出')
   const pieces: Piece[] = [{ start: 0, original: b.subarray(0, 12), output: b.slice(0, 12), kind: 'RIFF' }]
   let image = false, vp8x = false
-  for (let offset = 12; offset < b.length;) {
-    check(offset + 8 <= b.length)
+  for (let offset = 12; offset < declaredEnd;) {
+    check(offset + 8 <= declaredEnd)
     const type = ascii(b.subarray(offset, offset + 4)), length = view(b).getUint32(offset + 4, true), end = offset + 8 + length + (length & 1)
-    check(end <= b.length)
+    check(end <= declaredEnd)
     const original = b.subarray(offset, end), data = b.subarray(offset + 8, offset + 8 + length)
     if (['VP8 ', 'VP8L', 'ANMF'].includes(type)) { check(length > 0); image = true }
     if (type === 'VP8X') { check(!vp8x && offset === 12 && length === 10); vp8x = true }
-    let output = original, issue: string | undefined
+    let output = original
     try {
-    if (type === 'C2PA') output = empty
-    else if (type === 'EXIF') { const clean = cleanExif(data); output = clean ? riffChunk(type, clean) : empty }
-    else if (type === 'XMP ') { const clean = cleanXmp(data); output = clean ? riffChunk(type, clean) : empty }
-    } catch (error) { issue = error instanceof Error ? error.message : String(error); output = original }
-    pieces.push({ start: offset, original, output, issue, kind: type })
+      if (type === 'C2PA') output = empty
+      else if (type === 'EXIF') { const clean = cleanExif(data); output = clean ? riffChunk(type, clean) : empty }
+      else if (type === 'XMP ') { const clean = cleanXmp(data); output = clean ? riffChunk(type, clean) : empty }
+    } catch { output = empty }
+    pieces.push({ start: offset, original, output, kind: type })
     offset = end
   }
+  if (declaredEnd < b.length) pieces.push({ start: declaredEnd, original: b.subarray(declaredEnd), output: empty, kind: 'trailing' })
   check(image, 'WebP 缺少图像数据，未导出')
   return pieces
 }
@@ -149,8 +167,8 @@ export async function cleanImageMetadata(input: Uint8Array): Promise<MetadataRes
   const format = imageKind(input)
   check(format, '自动元数据处理仅支持 JPG、PNG、WebP；未导出未经处理的文件')
   const pieces = format === 'png' ? await parsePng(input) : format === 'jpeg' ? parseJpeg(input) : parseWebp(input)
-  const issue = pieces.find(p => p.issue)?.issue
-  check(!issue, issue)
+  const issue = pieces.find(p => p.issue !== undefined)?.issue
+  check(issue === undefined, issue || '元数据解析失败')
   // MPF / HDR 图像使用绝对偏移，缩短头部会损坏后续图像定位，因此保持完整原文件。
   if (format === 'jpeg' && pieces.some(p => p.kind === 'APP2' && ascii(p.original.subarray(4, 8)) === 'MPF\0')) {
     return { data: input.slice(), mime: 'image/jpeg', report: { format, status: 'uncleaned', removedBlocks: 0, protectedBlocks: 1, reason: '未清理：图片含多图／HDR 偏移索引，已保留原文件完整性' } }
@@ -166,5 +184,5 @@ export async function cleanImageMetadata(input: Uint8Array): Promise<MetadataRes
   const output = cat(...pieces.map(p => p.output))
   if (format === 'webp') view(output).setUint32(4, output.length - 8, true)
   return { data: output, mime: `image/${format}`, report: { format, status: changed ? 'cleaned' : 'unchanged', removedBlocks: changed, protectedBlocks: 0,
-    reason: changed ? '已清理元数据：已移除 C2PA 来源凭证、AI 生成标识及非必要元数据；保留作者、版权、色彩配置与方向' : '无需清理：未发现可移除的隐私或 AI 来源元数据' } }
+    reason: changed ? '已清理元数据：已移除 C2PA 来源凭证、AI 生成标识、文本注释及非必要元数据；保留色彩配置与方向' : '无需清理：未发现可移除的隐私或 AI 来源元数据' } }
 }

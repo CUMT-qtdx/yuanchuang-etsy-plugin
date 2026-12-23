@@ -150,3 +150,45 @@ test('绣绷局部精修锁定原图、单张出图并携带修改指令', async
   assert.match(f.seen[0].prompt, /把耳朵缩小一点/)
   assert.equal((await f.workflow.get(job.id)).facts.name.endsWith('精修'), true)
 })
+test('挂饰工作台独立存档、支持实物主图+细节图与局部精修，不混入毛毡/绣绷规则', async t => {
+  const f = await setup(t)
+  const body = {
+    kind: 'charm', requestKey: crypto.randomUUID(), generation, subject: photo, craft: photo,
+    settings: { scene: 'hand-hold', lighting: 'bright-minimal', notes: '保持蓝蛋白石通透', count: 2 },
+  }
+  const job = await f.start(body)
+  await f.workflow.idle()
+  assert.equal(f.seen.length, 2)
+  for (const req of f.seen) {
+    assert.equal(req.size, '1:1')
+    assert.equal(req.mode, 'edit')
+    assert.equal(req.image, photo)
+    assert.deepEqual(req.images, [photo])
+    assert.match(req.prompt, /FINGERTIP-HELD DANGLING SHOT/)
+    assert.match(req.prompt, /保持蓝蛋白石通透/)
+    assert.doesNotMatch(req.prompt, /needle-felted|embroidery hoop/i)
+  }
+  const list = await f.post('creative-list', { kind: 'charm' })
+  assert.equal(list.length, 1)
+  assert.equal(list[0].creative.kind, 'charm')
+  assert.equal((await f.post('list')).length, 0)
+  const revised = await f.start({
+    kind: 'charm', requestKey: crypto.randomUUID(), generation, subject: photo,
+    settings: { scene: 'bag-black' }, reviseInstruction: '把链条自然舒展',
+  })
+  await f.workflow.idle()
+  assert.equal(f.seen.length, 3)
+  assert.match(f.seen[2].prompt, /LOCAL REFINEMENT/)
+  assert.match(f.seen[2].prompt, /把链条自然舒展/)
+  assert.equal((await f.workflow.get(revised.id)).facts.name.endsWith('精修'), true)
+  await assert.rejects(f.start({ kind: 'charm', requestKey: crypto.randomUUID(), generation, settings: { scene: 'bag-black' } }))
+})
+test('贴纸 follow 构图模式保留原图画幅并始终内置角标清理', async t => {
+  const f = await setup(t)
+  const job = await f.start({ ...reorder(), ratio: '4:5', layout: { source: 'stack', layout: 'follow' } })
+  await f.workflow.idle()
+  assert.equal(f.seen[0].size, '4:5')
+  assert.match(f.seen[0].prompt, /FOLLOW SOURCE COMPOSITION FORMAT/)
+  assert.match(f.seen[0].prompt, /超值特惠/)
+  assert.equal((await f.workflow.get(job.id)).creative.layout.layout, 'follow')
+})

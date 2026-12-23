@@ -27,9 +27,11 @@ import { listingUsesEnglish } from '../etsy/copy-style.ts'
 import css from './reference-studio.module.css'
 import { Shapes, Smile, Palette, Shirt, Sparkles, Scissors, Layers, Heart } from 'lucide-react'
 import { StudioNavigation, StudioShelf } from './StudioNavigation.tsx'
+import { CharmStudio } from './CharmStudio.tsx'
 import { HoopStudio } from './HoopStudio.tsx'
 import { ReorderStudio } from './ReorderStudio.tsx'
 import { studioAsset, useCreativeStudio, type Workroom } from './creative-studio.ts'
+import { isWorkroomId, type AuxiliaryWorkroomId } from '../studios/registry.ts'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
 import shell from './studio-navigation.module.css'
 
@@ -73,10 +75,11 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const [imagePreview, setImagePreview] = useState<{ images: CreationPreviewImage[]; index: number }>()
   const [modelSaving, setModelSaving] = useState(false)
   const [room, setRoom] = useState<Workroom>(() => {
-    try { const saved = localStorage.getItem('etsy-studio-room'); if (saved === 'hoop' || saved === 'reorder') return saved } catch {}
+    try { const saved = localStorage.getItem('etsy-studio-room'); if (isWorkroomId(saved)) return saved } catch {}
     return 'felt'
   })
-  const [openRecord, setOpenRecord] = useState<{ id: string }>()
+  const [openRecord, setOpenRecord] = useState<Partial<Record<AuxiliaryWorkroomId, { id: string }>>>({})
+  const [selectedAux, setSelectedAux] = useState<Partial<Record<AuxiliaryWorkroomId, string>>>({})
   const [visited, setVisited] = useState(() => new Set<Workroom>([room]))
   const switchTo = (next: Workroom): void => {
     if (next === room) return
@@ -85,9 +88,10 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     try { localStorage.setItem('etsy-studio-room', next) } catch {}
   }
   const shared = { ...currentRequest, quality: resolution }
-  const hoop = useCreativeStudio('hoop', room === 'hoop', shared, modelSaving, resolutionIssue)
-  const reorder = useCreativeStudio('reorder', room === 'reorder', shared, modelSaving, resolutionIssue)
-  const studio = room === 'hoop' ? hoop : reorder
+  const hoop = useCreativeStudio('hoop', room === 'hoop', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, hoop: createdId })))
+  const reorder = useCreativeStudio('reorder', room === 'reorder', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, reorder: createdId })))
+  const charm = useCreativeStudio('charm', room === 'charm', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, charm: createdId })))
+  const studio = room === 'hoop' ? hoop : room === 'charm' ? charm : reorder
   const currentId = useRef(''), lock = useRef(false), requestKey = useRef(''), restoreRecent = useRef(true)
   const deletedProjects = useRef(new Set<string>()), namesSynced = useRef(false)
   const feltActive = useRef(true)
@@ -150,7 +154,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
           if (recent) { currentId.current = recent.id; setId(recent.id); setFacts(structuredClone(recent.facts)); setCreativity(creativityMode(recent.creativity)) }
         }
         const active = list.find(product => product.id === currentId.current)
-        if (firstRefresh && active) { setFacts(structuredClone(active.facts)); setCreativity(creativityMode(active.creativity)); setTask(active.creationTask ?? 'redesign'); setCount(active.referencePlan?.plans.length ?? 4); setCopyTiming(active.copyTiming ?? 'all'); setResolution(only1K ? '1k' : referenceResolution(active.images.find(image => image.id === active.selectedImageId)?.renderSettings?.quality ?? active.request.quality)); setPhotography(normalizePhotography(active.photography, defaultPhotography(active.creationTask, true))); photoTouched.current = !!active.photography }
+        if (firstRefresh && active) { setFacts(structuredClone(active.facts)); setCreativity(creativityMode(active.creativity)); setTask(active.creationTask ?? 'redesign'); setCount(Math.min(4, Math.max(1, active.referencePlan?.plans.length ?? 4))); setCopyTiming(active.copyTiming ?? 'all'); setResolution(only1K ? '1k' : referenceResolution(active.images.find(image => image.id === active.selectedImageId)?.renderSettings?.quality ?? active.request.quality)); setPhotography(normalizePhotography(active.photography, defaultPhotography(active.creationTask, true))); photoTouched.current = !!active.photography }
         firstRefresh = false
       } catch (caught) { if (!disposed) setError(caught instanceof Error ? caught.message : '项目读取失败') }
       finally { refreshing = false }
@@ -164,7 +168,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     setReferenceSession(previous => previous + 1)
     currentId.current = next; setId(next); setReferenceDraft(undefined); setError(''); setEditing(false); setInstruction(''); setNotes(''); setTab('titles'); setSaveState('已保存'); requestKey.current = ''
     editor.reset(); const record = products.find(product => product.id === next)
-    setFacts(record ? structuredClone(record.facts) : { ...blank }); setCreativity(creativityMode(record?.creativity)); setTask(record?.creationTask ?? 'redesign'); setCount(record?.referencePlan?.plans.length ?? 4); setCopyTiming(record?.copyTiming ?? (record ? 'all' : 'selected')); setPhotography(normalizePhotography(record?.photography, defaultPhotography(record?.creationTask, !!record))); photoTouched.current = !!record?.photography
+    setFacts(record ? structuredClone(record.facts) : { ...blank }); setCreativity(creativityMode(record?.creativity)); setTask(record?.creationTask ?? 'redesign'); setCount(Math.min(4, Math.max(1, record?.referencePlan?.plans.length ?? 4))); setCopyTiming(record?.copyTiming ?? (record ? 'all' : 'selected')); setPhotography(normalizePhotography(record?.photography, defaultPhotography(record?.creationTask, !!record))); photoTouched.current = !!record?.photography
     if (record) setResolution(only1K ? '1k' : referenceResolution(record.images.find(image => image.id === record.selectedImageId)?.renderSettings?.quality ?? record.request.quality))
     try { localStorage.setItem('etsy-reference-current', next || newProjectKey) } catch { /* 项目本身已保存。 */ }
   }
@@ -310,16 +314,41 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     : product.copyStage.status === 'cancelled' ? '文案任务已取消，已有图片仍可查看。'
     : product.copyStage.status === 'skipped' ? chosen ? '当前图片尚未准备文案，可点击下方按钮准备。' : '本次未启动文案，请先处理图片或分析阶段的问题。'
     : product.copyStage.status === 'running' ? '正在为当前图片准备文案，请稍候…' : '当前图片的文案正在等待准备，准备好后会自动出现。'
-  const history = <CreationHistory products={products} groups={groups} selectedId={id} disabled={busy} notice={nameNotice} onSelect={selectProject} onDelete={deleteProject} onRename={renameProject} onCreateGroup={createGroup} onRenameGroup={renameGroup} onDeleteGroup={deleteGroup} onMoveGroup={moveProjectGroup} />
-  const sidebar = room === 'felt' ? history : <StudioShelf key={room} kind={room} items={studio.history}
-    onOpen={id => setOpenRecord({ id })} change={async (action, id) => {
-      await studio.change(action, id)
-      if (room === 'hoop' && action === 'delete') setOpenRecord({ id: '' })
-    }} />
+  const history = <CreationHistory scope="felt" products={products} groups={groups} selectedId={id} disabled={busy} notice={nameNotice} onSelect={selectProject} onDelete={deleteProject} onRename={renameProject} onCreateGroup={createGroup} onRenameGroup={renameGroup} onDeleteGroup={deleteGroup} onMoveGroup={moveProjectGroup} />
+  const auxSelectedId = room === 'felt'
+    ? ''
+    : (selectedAux[room] !== undefined
+      ? selectedAux[room]!
+      : (room === 'hoop' || room === 'charm' ? (studio.history[0]?.id ?? '') : ''))
+  const sidebar = room === 'felt' ? history : <StudioShelf
+    key={room}
+    kind={room}
+    items={studio.history}
+    groups={studio.groups}
+    selectedId={auxSelectedId}
+    notice={studio.nameNotice}
+    onOpen={recordId => {
+      setSelectedAux(prev => ({ ...prev, [room]: recordId }))
+      setOpenRecord(prev => ({ ...prev, [room]: { id: recordId } }))
+    }}
+    onDelete={async recordId => {
+      await studio.change('delete', recordId)
+      if ((room === 'hoop' || room === 'charm') && auxSelectedId === recordId) {
+        setSelectedAux(prev => ({ ...prev, [room]: '' }))
+        setOpenRecord(prev => ({ ...prev, [room]: { id: '' } }))
+      }
+    }}
+    onCancel={async recordId => { await studio.change('cancel', recordId) }}
+    onRename={studio.rename}
+    onCreateGroup={studio.createGroup}
+    onRenameGroup={studio.renameGroup}
+    onDeleteGroup={studio.deleteGroup}
+    onMoveGroup={studio.moveGroup}
+  />
   return <div className={shell.shell} data-reference-studio="" data-studio-room={room} data-current-project={id || 'new'}>
     {imagePreview ? <CreationImageViewer images={imagePreview.images} index={imagePreview.index} onIndex={index => setImagePreview(current => current ? { ...current, index } : undefined)} onClose={() => setImagePreview(undefined)} /> : null}
     <StudioNavigation selected={room} onSelect={switchTo} advanced={props.onAdvanced} running={{
-      felt: !!activeTask, hoop: hoop.history.some(item => item.pending), reorder: reorder.history.some(item => item.pending),
+      felt: !!activeTask, hoop: hoop.history.some(item => item.pending), reorder: reorder.history.some(item => item.pending), charm: charm.history.some(item => item.pending),
     }} />
     {props.historyHost ? createPortal(sidebar, props.historyHost) : null}
     <div className={css.studio + ' ' + css.sharedControls}>
@@ -390,7 +419,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
           <label>补充想法（可不填）<input aria-label="补充想法（可不填）" value={notes} onChange={event => setNotes(event.target.value)} placeholder={creativity === 'preserve' ? '例如：主体转成针毡，保留现有造型与配件。' : '例如：更可爱一些、圣诞主题、减少复杂配饰'} /></label>
           <PhotographyControls value={photography} onChange={value => { photoTouched.current = true; setPhotography(value); requestKey.current = '' }} />
           <small data-felt-material-default="">主体使用针刺羊毛毡；服装与配件按设计保留各自材料。按部件整理，不靠配件词表限制创作。</small>
-          </div><div className={css.generateDock}><label className={css.countSlider}>生成数量 <strong>{count} 张</strong><input aria-label="生成图片数量" type="range" min={1} max={8} step={1} value={count} onChange={event => { setCount(Number(event.target.value)); requestKey.current = '' }} /><span><small>1张</small><small>8张</small></span></label><div className={css.generateRow}><button type="button" className={css.primary} disabled={busy || modelSaving || !references.length} onClick={() => { void create() }}>{busy ? '正在提交…' : product ? `再生成 ${count} 张` : creativity === 'preserve' ? `生成 ${count} 张` : `生成 ${count} 个方案`}</button><small>{creativity === 'preserve' ? '同一原款的呈现，不自动探索新造型' : product ? '上一轮保留，新一轮会避免重复方向' : '自动读图与规划，无需填写提示词'}</small></div>
+          </div><div className={css.generateDock}><label className={css.countSlider}>生成数量 <strong>{count} 张</strong><input aria-label="生成图片数量" type="range" min={1} max={4} step={1} value={count} onChange={event => { setCount(Number(event.target.value)); requestKey.current = '' }} /><span><small>1张</small><small>4张</small></span></label><div className={css.generateRow}><button type="button" className={css.primary} disabled={busy || modelSaving || !references.length} onClick={() => { void create() }}>{busy ? '正在提交…' : product ? `再生成 ${count} 张` : creativity === 'preserve' ? `生成 ${count} 张` : `生成 ${count} 个方案`}</button><small>{creativity === 'preserve' ? '同一原款的呈现，不自动探索新造型' : product ? '上一轮保留，新一轮会避免重复方向' : '自动读图与规划，无需填写提示词'}</small></div>
         </div></aside>
       </section>
     </div>
@@ -398,11 +427,15 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     </div>
     {visited.has('hoop') && <div className={shell.aux} hidden={room !== 'hoop'}>
       {(hoop.warning || resolutionIssue) && <p role="status">{hoop.warning || resolutionIssue}</p>}
-      <HoopStudio {...hoop} openRecord={openRecord} />
+      <HoopStudio {...hoop} openRecord={openRecord.hoop} />
     </div>}
     {visited.has('reorder') && <div className={shell.aux} hidden={room !== 'reorder'}>
       {(reorder.warning || resolutionIssue) && <p role="status">{reorder.warning || resolutionIssue}</p>}
-      <ReorderStudio {...reorder} openRecord={openRecord} />
+      <ReorderStudio {...reorder} openRecord={openRecord.reorder} />
+    </div>}
+    {visited.has('charm') && <div className={shell.aux} hidden={room !== 'charm'}>
+      {(charm.warning || resolutionIssue) && <p role="status">{charm.warning || resolutionIssue}</p>}
+      <CharmStudio {...charm} openRecord={openRecord.charm} />
     </div>}
   </div>
 }

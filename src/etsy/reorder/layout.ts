@@ -1,6 +1,7 @@
 import type { Raster } from './grid.ts'
 
-export type CoverShape = 'square' | 'heart' | 'circle' | 'scatter'
+export type LocalCoverShape = 'square' | 'heart' | 'circle' | 'scatter'
+export type CoverShape = 'follow' | LocalCoverShape
 export type StickerLayout = 'grid' | 'stagger' | CoverShape
 export type StickerSource = 'sheet' | 'stack'
 export type Density = 'loose' | 'normal' | 'dense'
@@ -17,9 +18,15 @@ export interface ReorderOptions {
   heroIndex?: number
 }
 export const layoutLabels: Record<StickerLayout, string> = {
-  grid: '整齐分格', stagger: '错落平铺', square: '方形满铺', heart: '心形拼贴', circle: '圆形围合', scatter: '清新散铺',
+  follow: '跟随原图构图',
+  grid: '整齐分格',
+  stagger: '错落平铺',
+  square: '方形满铺',
+  heart: '心形拼贴',
+  circle: '圆形围合',
+  scatter: '清新散铺',
 }
-export const isCover = (layout: StickerLayout): layout is CoverShape => ['square', 'circle', 'heart', 'scatter'].includes(layout)
+export const isCover = (layout: StickerLayout): layout is CoverShape => ['follow', 'square', 'circle', 'heart', 'scatter'].includes(layout)
 export type Point = { x: number; y: number }
 export interface Placement extends Point {
   index: number
@@ -32,7 +39,7 @@ const tau = Math.PI * 2
 const clamp = (v: number, min: number, max: number): number => Math.max(min, Math.min(max, v))
 
 /** 只做版面判断，绝不把压在一起的贴纸按方格切开。 */
-export function detectStack({ data, width, height }: Raster): CoverShape | undefined {
+export function detectStack({ data, width, height }: Raster): LocalCoverShape | undefined {
   const step = Math.max(1, Math.round(Math.max(width, height) / 360))
   let samples = 0, ink = 0, top = 0, middle = 0, bottom = 0, valley = 0, lobes = 0, foot = 0
   for (let y = 0; y < height; y += step) for (let x = 0; x < width; x += step) {
@@ -56,7 +63,7 @@ export function detectStack({ data, width, height }: Raster): CoverShape | undef
 }
 
 /** 沿轮廓按弧长均匀取点，心形的凹口和底尖都由完整贴纸围成。 */
-function rim(shape: CoverShape, count: number): Point[] {
+function rim(shape: LocalCoverShape, count: number): Point[] {
   const path: Point[] = [], lengths = [0]
   for (let i = 0; i <= 720; i++) {
     const t = i / 720 * tau
@@ -91,7 +98,7 @@ function mix(n: number, random: () => number): number[] {
 }
 
 /** 每个编号出现一次，外层先铺，内层交错，最后放主角。坐标和宽度相对于画布。 */
-export function coverPlan(n: number, shape: CoverShape, density: Density, pinned?: number, random = Math.random): Placement[] {
+export function coverPlan(n: number, shape: LocalCoverShape, density: Density, pinned?: number, random = Math.random): Placement[] {
   if (!Number.isInteger(n) || n < 2 || n > 256) throw new Error('请先确认分格，支持 2 至 256 张贴纸。')
   const order = mix(n, random)
   if (shape === 'scatter') {

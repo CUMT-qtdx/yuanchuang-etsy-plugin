@@ -1,17 +1,15 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowLeft, ArrowRight, Check, Copy, Download, Expand, FileImage, Grid2X2, ImagePlus,
-  Layers, Layers3, LayoutGrid, LoaderCircle, Pin, RotateCcw, ShieldCheck, Shuffle, Sparkles, Upload, X,
+  ArrowRight, Check, Copy, Download, Expand, Grid2X2, ImagePlus, Layers,
+  LoaderCircle, Plus, RotateCcw, ShieldCheck, Shuffle, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react'
-import { StickerComposer, type Composition } from '../etsy/reorder/collage.ts'
+import { detectGrid, evenCuts, gridCount, MAX_DIVISIONS, type Grid, type Tile } from '../etsy/reorder/grid.ts'
+import { layoutLabels, type CoverShape } from '../etsy/reorder/layout.ts'
 import {
-  coverPlan, detectStack, isCover, layoutLabels,
-  type CoverShape, type Density, type HeroPolicy, type StickerLayout,
-} from '../etsy/reorder/layout.ts'
-import { detectGrid, evenCuts, gridCount, MAX_DIVISIONS, type Grid } from '../etsy/reorder/grid.ts'
-import {
-  exampleFile, exampleUrl, nearestRatio, openSheet, readSubject, sortSheet, type ReorderSheet, type SortedSheet,
+  exampleFile, exampleUrl, nearestRatio, openSheet, readSubject, sortRowSheet, sortSheet,
+  type ReorderSheet,
 } from '../etsy/reorder/sheet.ts'
+import type { GenerationMetadata } from '../metadata/generated.ts'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
 import type { ReorderStudioProps } from './creative-studio.ts'
 import { CreationImageViewer, type CreationPreviewImage } from './CreationImageViewer.tsx'
@@ -19,11 +17,54 @@ import { copyImageUrl } from './image-clipboard.ts'
 import css from './reorder-studio.module.css'
 
 type Axis = keyof Grid
+type EngineMode = 'local-grid' | 'local-rows' | 'ai'
 type Preview = { images: CreationPreviewImage[]; index: number }
-type AiImage = ReorderStudioProps['history'][number]['images'][number]
+
+interface BatchResult {
+  url: string
+  engine: EngineMode
+  count?: number
+  tiles?: Tile[]
+  order?: number[]
+  metadata?: GenerationMetadata
+  blobUrl?: boolean
+}
+
+interface BatchItem {
+  id: string
+  sheet: ReorderSheet
+  mode: EngineMode
+  grid: Grid
+  editingGrid: boolean
+  status: 'idle' | 'running' | 'done' | 'error'
+  result?: BatchResult
+  error?: string
+  compareOriginal: boolean
+}
+
+const MAX_BATCH = 12
+const makeId = (): string => typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+  ? crypto.randomUUID()
+  : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 const exampleBefore = exampleUrl(), exampleAfter = exampleUrl(true)
 const message = (error: unknown): string => error instanceof Error ? error.message : '图片处理失败，请重试。'
-const titleOf = (file: File): string => file.name.replace(/\.[^.]+$/, '').slice(0, 100) || '贴纸合图'
+const titleOf = (file: File): string => file.name.replace(/\.[^.]+$/, '').slice(0, 80) || '贴纸图'
+const aiLayouts: ReadonlyArray<{ id: CoverShape; label: string; tip: string }> = [
+  { id: 'follow', label: '跟随原图', tip: '保持原图构图（含手持/方形/圆形），打乱人物位置与前后顺序' },
+  { id: 'heart', label: '心形拼贴', tip: '重排为完整心形贴纸拼贴' },
+  { id: 'square', label: '方形满铺', tip: '重排为饱满方形贴纸堆' },
+  { id: 'circle', label: '圆形围合', tip: '重排为居中圆形贴纸簇' },
+  { id: 'scatter', label: '清新散铺', tip: '重排为自然微倾散铺平铺' },
+]
+
+function releaseResult(result?: BatchResult): void {
+  if (result?.blobUrl) URL.revokeObjectURL(result.url)
+}
+
+function releaseItem(item: BatchItem): void {
+  URL.revokeObjectURL(item.sheet.url)
+  releaseResult(item.result)
+}
 
 function Divider(props: {
   axis: Axis; index: number; grid: Grid; pixels: number; disabled: boolean
@@ -58,172 +99,189 @@ function Divider(props: {
     }} />
 }
 
-const palette = ['#84b59e', '#e89780', '#e7bb5d', '#a299c6', '#6497af', '#e59dba']
-const coverChoices: readonly CoverShape[] = ['heart', 'square', 'circle', 'scatter']
-const sheetChoices = ['grid', 'stagger'] as const
-const densityOptions: ReadonlyArray<{ id: Density; label: string }> = [
-  { id: 'loose', label: '轻叠' },
-  { id: 'normal', label: '适中' },
-  { id: 'dense', label: '紧密' },
-]
-const heroOptions: ReadonlyArray<{ id: HeroPolicy; label: string }> = [
-  { id: 'keep', label: '保留原主角' },
-  { id: 'change', label: '换新主角' },
-  { id: 'none', label: '无大主角' },
-]
-type Draft = { layout: StickerLayout; density: Density; columns: number; pinned?: number }
-type Local = SortedSheet & Partial<Pick<Composition, 'hero' | 'count' | 'order' | 'layout'>>
-
-/** 按排版算法实际位置绘制缩略示意，不把示意图混入下载或模型参考。 */
-function LayoutIcon({ layout }: { layout: StickerLayout }): React.JSX.Element {
-  const cover = isCover(layout)
-  const points = cover ? coverPlan(layout === 'scatter' ? 16 : 25, layout, 'normal', layout === 'scatter' ? undefined : 2, () => .5)
-    : Array.from({ length: 9 }, (_, i) => ({
-      index: i,
-      x: .5 + ((i % 3) - 1) * .31 + (layout === 'stagger' ? (Math.floor(i / 3) % 2 ? .043 : -.043) : 0),
-      y: .19 + Math.floor(i / 3) * .31,
-      span: .265,
-      hero: false,
-    }))
-  return <svg aria-hidden="true" viewBox="0 0 100 100" className={css.layoutIcon}>
-    {points.map((p, i) => <g key={i} transform={`translate(${p.x * 100} ${p.y * 100}) rotate(${cover ? (i % 2 ? -10 : 12) : 0})`}>
-      <rect x={-p.span * 51} y={-p.span * 48} width={p.span * 102} height={p.span * 96}
-        rx={p.span * (p.index % 3 === 0 ? 46 : 29)} fill={p.hero ? '#166854' : palette[(p.index * 7 + i * 4) % palette.length]} stroke="white" strokeWidth={2.5} />
-      {p.hero && <path d="M-9 -4 Q-5 -11 0 -5 Q5 -11 9 -4 Q10 1 0 9 Q-10 1 -9 -4" fill="white" />}
-    </g>)}
-  </svg>
+function modeBadge(item: BatchItem): string {
+  if (item.mode === 'local-grid') {
+    const r = item.grid.y.length + 1, c = item.grid.x.length + 1
+    return `整齐网格 ${r}×${c} · 本机免费`
+  }
+  if (item.mode === 'local-rows') {
+    return `整齐平铺 ${item.sheet.rowSheet.slots.length} 张 · 本机免费`
+  }
+  return '错综叠放 · AI 重排'
 }
 
 export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
-  const input = useRef<HTMLInputElement>(null), extraInput = useRef<HTMLInputElement>(null)
-  const root = useRef<HTMLElement>(null), operation = useRef(0), opened = useRef<{ id: string }>()
-  const [composer] = useState(() => new StickerComposer())
-  const [original, setOriginal] = useState<ReorderSheet>(), [extra, setExtra] = useState<ReorderSheet>()
-  const [sourceShape, setSourceShape] = useState<CoverShape>()
-  const [manual, setManual] = useState(false)
-  const sheet = extra ?? original
-  const stacked = !!sourceShape && !extra && !manual
-  const [grid, setGrid] = useState<Grid>({ x: [], y: [] })
-  const [lines, setLines] = useState(false), [changed, setChanged] = useState(false)
-  const [local, setLocal] = useState<Local>()
-  const [aiImages, setAiImages] = useState<AiImage[]>([]), [aiIndex, setAiIndex] = useState(0)
-  const [useAI, setUseAI] = useState(false), [compareOriginal, setCompareOriginal] = useState(false)
-  const [historyView, setHistoryView] = useState<{ title: string; source?: string; images: AiImage[] }>()
-  const [working, setWorking] = useState<'opening' | 'sorting' | 'ai' | 'saving'>()
-  const [copied, setCopied] = useState(false)
-  const [error, setError] = useState(''), [drop, setDrop] = useState(false)
-  const [preview, setPreview] = useState<Preview>()
-  // 默认面向高频「商品主图」，上传独立 5×5 内容图时自动切入内容图并秒出结果。
-  const [draft, setDraft] = useState<Draft>({ layout: 'heart', density: 'normal', columns: 5 })
-  const [heroPolicy, setHeroPolicy] = useState<HeroPolicy>('keep')
-  const [removeBadges, setRemoveBadges] = useState(true)
+  const input = useRef<HTMLInputElement>(null)
+  const root = useRef<HTMLElement>(null)
+  const itemsRef = useRef<BatchItem[]>([])
+  const operation = useRef(0)
+  const opened = useRef<{ id: string }>()
+
+  const [items, setItems] = useState<BatchItem[]>([])
+  const [aiLayout, setAiLayout] = useState<CoverShape>('follow')
   const [notes, setNotes] = useState('')
-  const [batchCount, setBatchCount] = useState(1)
-  const [explicit, setExplicit] = useState(false)
+  const [loadingFiles, setLoadingFiles] = useState(false)
+  const [batchRunning, setBatchRunning] = useState(false)
+  const [batchProgress, setBatchProgress] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [copiedId, setCopiedId] = useState('')
+  const [error, setError] = useState('')
+  const [drop, setDrop] = useState(false)
+  const [preview, setPreview] = useState<Preview>()
 
-  const busy = !!working, cover = isCover(draft.layout)
-  const rows = grid.y.length + 1, columns = grid.x.length + 1, count = gridCount(grid)
-  const aiTooLarge = !!sheet && sheet.file.size > 10 * 1024 * 1024
-  const activeAiList = historyView ? historyView.images : aiImages
-  const activeAi = activeAiList[aiIndex] ?? activeAiList[0]
-  const result = historyView ? activeAi?.url : useAI ? activeAi?.url : local?.url
-  const compareSource = historyView ? historyView.source : sheet?.url
-  const shownUrl = compareOriginal && compareSource ? compareSource : result
-  const name = historyView
-    ? historyView.title + '_' + (aiIndex + 1)
-    : sheet
-      ? titleOf(sheet.file) + (useAI ? '_AI重排_' + (aiIndex + 1) : draft.layout === 'grid' ? '_重新排序' : '_' + layoutLabels[draft.layout])
-      : '贴纸排版'
+  itemsRef.current = items
 
-  useEffect(() => () => { operation.current++; composer.clear() }, [composer])
-  useEffect(() => () => { if (original) URL.revokeObjectURL(original.url) }, [original])
-  useEffect(() => () => { if (extra) URL.revokeObjectURL(extra.url) }, [extra])
-  useEffect(() => () => { if (local) URL.revokeObjectURL(local.url) }, [local])
+  useEffect(() => () => {
+    operation.current++
+    for (const item of itemsRef.current) releaseItem(item)
+  }, [])
   useEffect(() => { if (!props.active) { setPreview(undefined); setDrop(false) } }, [props.active])
 
-  // 支持点击最左栏「AI 排版记录」回看历史 AI 结果。
+  // 响应最左栏「+ 新创作」一键重置本工作台，避免生成后卡住无法新建。
   useEffect(() => {
     const command = props.openRecord
-    if (!props.active || busy || !command || opened.current === command) return
+    if (!props.active || batchRunning || loadingFiles || !command || opened.current === command) return
     opened.current = command
-    if (!command.id) { reset(); return }
-    const item = props.history.find(entry => entry.id === command.id)
-    if (!item || !item.images.length) return
-    setHistoryView({ title: item.title || 'AI 重排', source: item.subject, images: item.images })
-    setAiIndex(0); setCompareOriginal(false); setError('')
-  }, [props.active, props.openRecord, props.history, busy])
+    if (!command.id) reset()
+  }, [props.active, props.openRecord, batchRunning, loadingFiles])
+
+  const busy = loadingFiles || batchRunning || saving
+  const anyItemRunning = items.some(item => item.status === 'running')
+  const locked = busy || anyItemRunning || props.busy
+  const aiItems = items.filter(item => item.mode === 'ai')
+  const pendingAiCount = items.filter(item => item.mode === 'ai' && item.status !== 'done').length
+  const localCount = items.length - aiItems.length
+  const readyItems = items.filter(item => !!item.result)
+
+  function patchItem(id: string, updater: (item: BatchItem) => BatchItem): void {
+    setItems(list => list.map(item => item.id === id ? updater(item) : item))
+  }
 
   function reset(): void {
-    operation.current++; composer.clear()
-    setOriginal(undefined); setSourceShape(undefined); setExtra(undefined); setManual(false)
-    setLocal(undefined); setAiImages([]); setAiIndex(0); setUseAI(false); setHistoryView(undefined)
-    setCompareOriginal(false); setError(''); setWorking(undefined); setPreview(undefined); setDrop(false)
-    setExplicit(false); setDraft({ layout: 'heart', density: 'normal', columns: 5 })
-    setHeroPolicy('keep'); setRemoveBadges(true); setNotes(''); setBatchCount(1)
+    operation.current++
+    for (const item of itemsRef.current) releaseItem(item)
+    setItems([])
+    setAiLayout('follow')
+    setNotes('')
+    setError('')
+    setBatchProgress('')
+    setLoadingFiles(false)
+    setBatchRunning(false)
+    setPreview(undefined)
+    setDrop(false)
   }
 
-  async function arrange(source: ReorderSheet, cells: Grid, next: Draft, previous?: Local): Promise<void> {
+  function removeItem(id: string): void {
+    if (locked) return
+    setItems(list => {
+      const target = list.find(item => item.id === id)
+      if (target) releaseItem(target)
+      return list.filter(item => item.id !== id)
+    })
+    setError('')
+  }
+
+  async function runLocalItem(item: BatchItem, customGrid?: Grid, forcedMode?: 'local-grid' | 'local-rows'): Promise<BatchResult> {
+    const mode = forcedMode ?? (item.mode === 'local-rows' ? 'local-rows' : 'local-grid')
+    if (mode === 'local-rows') {
+      const sorted = await sortRowSheet(item.sheet, item.result?.order)
+      return { url: sorted.url, engine: 'local-rows', count: sorted.count, order: sorted.order, blobUrl: true }
+    }
+    const grid = customGrid ?? item.grid
+    const sorted = await sortSheet(item.sheet, grid, item.result?.tiles)
+    return { url: sorted.url, engine: 'local-grid', count: sorted.count, tiles: sorted.tiles, blobUrl: true }
+  }
+
+  async function runAiItem(item: BatchItem): Promise<BatchResult> {
+    if (item.sheet.file.size > 10 * 1024 * 1024) {
+      throw new Error(`「${item.sheet.file.name}」超过 10 MiB，请压缩后再用 AI 重排。`)
+    }
+    const subject = await readSubject(item.sheet.file)
+    const ratio = aiLayout === 'follow' ? nearestRatio(item.sheet.width, item.sheet.height) : '1:1'
+    const record = await props.generate({
+      subject,
+      ratio,
+      batchCount: 1,
+      layout: {
+        source: 'stack',
+        layout: aiLayout,
+        density: 'normal',
+        hero: aiLayout === 'follow' ? 'change' : 'keep',
+        removeBadges: true,
+        ...(notes.trim() ? { notes: notes.trim() } : {}),
+      },
+    })
+    const first = record.images[0]
+    if (!first) throw new Error(record.error || '模型未返回图片。')
+    return { url: first.url, engine: 'ai', metadata: first.metadata, blobUrl: false }
+  }
+
+  async function addFiles(files?: File[]): Promise<void> {
+    if (locked || !props.active) return
     const token = ++operation.current
-    setWorking('sorting'); setError(''); setHistoryView(undefined); setCompareOriginal(false)
+    setLoadingFiles(true)
+    setError('')
+    setDrop(false)
     try {
-      const frame: Local = next.layout === 'grid'
-        ? await sortSheet(source, cells, previous?.tiles)
-        : await composer.make(source, cells, next.layout, next.density, next.columns, next.pinned, previous?.hero)
-      if (token !== operation.current) { URL.revokeObjectURL(frame.url); return }
-      setLocal(frame); setUseAI(false); setChanged(false)
-    } catch (caught) {
-      if (token === operation.current) { setLocal(undefined); setError(message(caught)) }
-    } finally { if (token === operation.current) setWorking(undefined) }
-  }
-
-  function configure(patch: Partial<Draft>, forceSheet = false): void {
-    if (busy) return
-    const next = { ...draft, ...patch }
-    setExplicit(!sheet); setDraft(next); setLocal(undefined); setUseAI(false); setAiImages([]); setAiIndex(0)
-    setHistoryView(undefined); setCompareOriginal(false); setError('')
-    if (!sheet) return
-    if (forceSheet && stacked) { setManual(true); setLines(true); setChanged(true); return }
-    if (stacked || count < 2 || changed) return
-    void arrange(sheet, grid, next, local)
-  }
-
-  function useDetected(source: ReorderSheet, asExtra: boolean): void {
-    const initial = source.initial
-    const shape = !asExtra && !initial.confident ? detectStack(source.raster) : undefined
-    // 1688 叠放主图自动推荐心形/方形重排；独立平铺图在未手动指定主图时直接走零失真内容图换序。
-    const output: StickerLayout = shape
-      ? (explicit && cover ? draft.layout : shape === 'heart' ? 'square' : 'heart')
-      : asExtra ? (cover ? draft.layout : 'heart') : explicit ? draft.layout : 'grid'
-    const next: Draft = { layout: output, density: draft.density, columns: initial.x.length + 1 }
-    composer.clear()
-    if (asExtra) setExtra(source)
-    else { setOriginal(source); setExtra(undefined); setSourceShape(shape); setHeroPolicy('keep') }
-    setPreview(undefined); setAiImages([]); setAiIndex(0); setLocal(undefined); setUseAI(false)
-    setHistoryView(undefined); setCompareOriginal(false); setManual(false)
-    setGrid(initial); setLines(!shape && !initial.confident); setChanged(false); setDraft(next); setExplicit(false)
-    if (initial.confident) void arrange(source, initial, next)
-  }
-
-  async function load(files?: File[], asExtra = false): Promise<void> {
-    if (busy || !props.active) return
-    if (files && files.length !== 1) { setError('每次请选择一张贴纸合图。'); return }
-    const token = ++operation.current
-    setWorking('opening'); setError(''); setDrop(false); setHistoryView(undefined)
-    try {
-      const source = await openSheet(files?.[0] ?? await exampleFile())
-      if (token !== operation.current) { URL.revokeObjectURL(source.url); return }
-      if (asExtra && !source.initial.confident) {
-        URL.revokeObjectURL(source.url)
-        throw new Error('这张补充图没有清晰分格，请用同款贴纸的独立平铺内容图。')
+      const incoming = files && files.length ? files : [await exampleFile()]
+      const remaining = MAX_BATCH - itemsRef.current.length
+      if (remaining <= 0) {
+        setError(`单批最多支持 ${MAX_BATCH} 张图片，请先删除部分图片或点击左栏「新创作」。`)
+        return
       }
-      useDetected(source, asExtra)
-    } catch (caught) {
-      if (token === operation.current) setError(message(caught))
-    } finally { if (token === operation.current) setWorking(undefined) }
+      const accepted = incoming.slice(0, remaining)
+      const warnings: string[] = []
+      if (incoming.length > remaining) warnings.push(`单批最多 ${MAX_BATCH} 张，已导入前 ${remaining} 张。`)
+
+      const added: BatchItem[] = []
+      for (const file of accepted) {
+        try {
+          const sheet = await openSheet(file)
+          if (token !== operation.current) { URL.revokeObjectURL(sheet.url); return }
+          const mode: EngineMode = sheet.autoMode === 'grid'
+            ? 'local-grid'
+            : sheet.autoMode === 'rows'
+              ? 'local-rows'
+              : 'ai'
+          const item: BatchItem = {
+            id: makeId(),
+            sheet,
+            mode,
+            grid: sheet.initial,
+            editingGrid: false,
+            status: 'idle',
+            compareOriginal: false,
+          }
+          // 整齐网格 / 整齐多行平铺图在导入时立即免费本机打乱，零延迟出图。
+          if (mode === 'local-grid' || mode === 'local-rows') {
+            try {
+              const localRes = await runLocalItem(item, sheet.initial, mode)
+              if (token !== operation.current) {
+                URL.revokeObjectURL(sheet.url)
+                releaseResult(localRes)
+                return
+              }
+              item.result = localRes
+              item.status = 'done'
+            } catch (caught) {
+              item.status = 'error'
+              item.error = message(caught)
+            }
+          }
+          added.push(item)
+        } catch (caught) {
+          warnings.push(`${file.name}：${message(caught)}`)
+        }
+      }
+      if (added.length) setItems(prev => [...prev, ...added])
+      if (warnings.length) setError(warnings.join(' '))
+    } finally {
+      if (token === operation.current) setLoadingFiles(false)
+    }
   }
 
   useEffect(() => {
-    if (!props.active || busy || preview) return
+    if (!props.active || locked || preview) return
     const paste = (event: ClipboardEvent): void => {
       if (event.defaultPrevented || !root.current?.getClientRects().length) return
       const node = event.target
@@ -232,429 +290,490 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
       if (!transfer) return
       const files = Array.from(transfer.files).filter(file => file.type.startsWith('image/'))
       if (!files.length) return
-      event.preventDefault(); event.stopPropagation()
-      void load(files)
+      event.preventDefault()
+      event.stopPropagation()
+      void addFiles(files)
     }
     window.addEventListener('paste', paste, true)
     return () => window.removeEventListener('paste', paste, true)
-  }, [props.active, busy, preview])
+  }, [props.active, locked, preview])
 
-  function amend(next: Grid): void {
-    setGrid(next); setLines(true); setLocal(undefined); setChanged(true); setError(''); setUseAI(false); setAiImages([])
-    setDraft(prev => ({ ...prev, pinned: undefined, columns: next.x.length + 1 }))
-  }
-  function changeCount(axis: Axis, amount: number): void {
-    if (!sheet) return
-    const adjusted = detectGrid(sheet.raster, { rows: axis === 'y' ? amount : rows, columns: axis === 'x' ? amount : columns })
-    amend({ ...grid, [axis]: adjusted[axis] })
-  }
-
-  async function askAI(): Promise<void> {
-    if (!sheet || busy || props.busy || aiTooLarge) return
-    const token = ++operation.current
-    setWorking('ai'); setError(''); setHistoryView(undefined); setCompareOriginal(false)
+  async function processSingle(id: string, overrideGrid?: Grid, overrideMode?: EngineMode): Promise<void> {
+    const target = itemsRef.current.find(item => item.id === id)
+    if (!target || locked) return
+    const token = operation.current
+    const mode = overrideMode ?? target.mode
+    const grid = overrideGrid ?? target.grid
+    setError('')
+    patchItem(id, cur => ({ ...cur, status: 'running', error: undefined, compareOriginal: false }))
     try {
-      const subject = await readSubject(sheet.file)
-      if (token !== operation.current) return
-      const record = await props.generate({
-        subject,
-        ratio: cover ? '1:1' : nearestRatio(sheet.width, sheet.height),
-        batchCount,
-        layout: {
-          source: stacked ? 'stack' : 'sheet',
-          layout: draft.layout,
-          density: draft.density,
-          hero: heroPolicy,
-          removeBadges,
-          ...(notes.trim() ? { notes: notes.trim() } : {}),
-          ...(!stacked && count > 1 && !changed ? { count, columns, heroIndex: cover ? draft.pinned : undefined } : {}),
-        },
+      const next = mode === 'ai'
+        ? await runAiItem(target)
+        : await runLocalItem(target, grid, mode)
+      if (token !== operation.current) { releaseResult(next); return }
+      patchItem(id, cur => {
+        releaseResult(cur.result)
+        return { ...cur, mode, grid, result: next, status: 'done', error: undefined }
       })
-      if (!record.images.length) throw new Error(record.error || '模型未返回图片。')
-      if (token === operation.current) { setAiImages(record.images); setAiIndex(0); setUseAI(true) }
     } catch (caught) {
-      if (token === operation.current) setError(message(caught))
-    } finally { if (token === operation.current) setWorking(undefined) }
+      if (token !== operation.current) return
+      patchItem(id, cur => ({ ...cur, status: 'error', error: message(caught) }))
+    }
   }
 
-  async function save(): Promise<void> {
-    if (!result || busy) return
-    setError(''); setWorking('saving')
-    try { await props.download(result, name + '.png') }
-    catch (caught) { setError(message(caught)) }
-    finally { setWorking(undefined) }
-  }
-  async function saveAll(): Promise<void> {
-    if (!activeAiList.length || busy) return
-    setError(''); setWorking('saving')
-    try {
-      const baseTitle = historyView ? historyView.title : sheet ? titleOf(sheet.file) + '_AI重排' : '贴纸排版'
-      const items = activeAiList.map((img, i) => ({ url: img.url, name: `${baseTitle}_${i + 1}.png` }))
-      if (props.downloadBatch) await props.downloadBatch(items)
-      else for (const item of items) await props.download(item.url, item.name)
-    } catch (caught) { setError(message(caught)) }
-    finally { setWorking(undefined) }
-  }
-  async function copyResult(): Promise<void> {
-    if (!shownUrl) return
+  async function runBatch(forceAll = false): Promise<void> {
+    const snapshot = itemsRef.current
+    if (!snapshot.length || locked) return
+    const token = operation.current
+    setBatchRunning(true)
     setError('')
     try {
-      await copyImageUrl(shownUrl)
-      setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
-    } catch (caught) { setError(message(caught)) }
-  }
-
-  function inspect(index: number): void {
-    const images: CreationPreviewImage[] = []
-    if (compareSource) images.push({ id: 'before', src: compareSource, title: '原始合图', downloadName: sheet?.file.name || '原始合图.png' })
-    if (historyView || useAI) {
-      activeAiList.forEach((img, i) => images.push({ id: 'ai-' + i, src: img.url, title: `AI 重排结果 · ${i + 1}`, downloadName: `${name}_${i + 1}.png` }))
-    } else if (local) {
-      images.push({ id: 'after', src: local.url, title: '本机排版结果', downloadName: name + '.png' })
+      const queue = snapshot.filter(item => {
+        if (forceAll) return true
+        if (item.mode === 'ai') return item.status !== 'done'
+        // 如果本批全是本机图，点主按钮直接全部再打乱一轮。
+        if (pendingAiCount === 0) return true
+        return item.status !== 'done'
+      })
+      for (let i = 0; i < queue.length; i++) {
+        if (token !== operation.current) return
+        const current = itemsRef.current.find(entry => entry.id === queue[i].id)
+        if (!current) continue
+        const orderIndex = itemsRef.current.findIndex(entry => entry.id === current.id) + 1
+        setBatchProgress(`正在重排第 ${orderIndex} / ${itemsRef.current.length} 张（${current.sheet.file.name}）…`)
+        patchItem(current.id, cur => ({ ...cur, status: 'running', error: undefined, compareOriginal: false }))
+        try {
+          const next = current.mode === 'ai'
+            ? await runAiItem(current)
+            : await runLocalItem(current)
+          if (token !== operation.current) { releaseResult(next); return }
+          patchItem(current.id, cur => {
+            releaseResult(cur.result)
+            return { ...cur, result: next, status: 'done', error: undefined }
+          })
+        } catch (caught) {
+          if (token !== operation.current) return
+          patchItem(current.id, cur => ({ ...cur, status: 'error', error: message(caught) }))
+        }
+      }
+    } finally {
+      if (token === operation.current) {
+        setBatchRunning(false)
+        setBatchProgress('')
+      }
     }
-    if (!images.length) return
-    setPreview({ images, index: Math.min(index, images.length - 1) })
   }
 
-  const toggleRoom = (asCover: boolean): void => {
-    setHistoryView(undefined)
-    if (asCover === cover && sheet && !manual) return
-    if (asCover && manual && original && sourceShape && !extra) {
-      setExplicit(false); setManual(false); setGrid(original.initial); setChanged(false); setLines(false)
-      setDraft({ layout: sourceShape === 'heart' ? 'square' : 'heart', density: draft.density, columns: 5 })
-      setLocal(undefined); setAiImages([]); setUseAI(false); setError(''); return
+  function switchItemMode(item: BatchItem, nextMode: EngineMode): void {
+    if (locked || item.mode === nextMode) return
+    setError('')
+    if (nextMode === 'ai') {
+      patchItem(item.id, cur => {
+        releaseResult(cur.result)
+        return { ...cur, mode: 'ai', editingGrid: false, result: undefined, status: 'idle', error: undefined, compareOriginal: false }
+      })
+      return
     }
-    configure({ layout: asCover ? 'heart' : 'grid', pinned: undefined }, !asCover)
+    if (nextMode === 'local-rows' && item.sheet.rowSheet.confident) {
+      patchItem(item.id, cur => ({ ...cur, mode: 'local-rows', editingGrid: false }))
+      void processSingle(item.id, item.grid, 'local-rows')
+      return
+    }
+    // 切换为本机分格：如果原本未识别出行列，默认给 3×3 并展开分格微调器，避免空白卡死。
+    const nextGrid = gridCount(item.grid) >= 2 ? item.grid : { x: evenCuts(3), y: evenCuts(3) }
+    const openEditor = !item.sheet.initial.confident
+    patchItem(item.id, cur => ({ ...cur, mode: 'local-grid', grid: nextGrid, editingGrid: openEditor }))
+    if (!openEditor) void processSingle(item.id, nextGrid, 'local-grid')
+    else {
+      patchItem(item.id, cur => {
+        releaseResult(cur.result)
+        return { ...cur, result: undefined, status: 'idle', error: undefined }
+      })
+    }
   }
 
-  const actionLabel = draft.layout === 'grid'
-    ? (local ? (count === 2 ? '两格已互换' : '再打乱一次') : '按分格重排')
-    : (local ? '本机再排一版' : cover ? '本机生成主图' : '本机重新平铺')
+  function updateItemGrid(id: string, nextGrid: Grid): void {
+    patchItem(id, cur => {
+      releaseResult(cur.result)
+      return { ...cur, grid: nextGrid, result: undefined, status: 'idle', error: undefined }
+    })
+  }
 
-  const showWorkspace = !!sheet || !!historyView
+  function changeItemAxis(item: BatchItem, axis: Axis, amount: number): void {
+    const rows = item.grid.y.length + 1
+    const cols = item.grid.x.length + 1
+    const adjusted = detectGrid(item.sheet.raster, { rows: axis === 'y' ? amount : rows, columns: axis === 'x' ? amount : cols })
+    updateItemGrid(item.id, { ...item.grid, [axis]: adjusted[axis] })
+  }
+
+  async function downloadOne(item: BatchItem, orderNumber: number): Promise<void> {
+    if (!item.result || saving) return
+    setSaving(true)
+    setError('')
+    try {
+      const prefix = items.length > 1 ? String(orderNumber).padStart(2, '0') + '_' : ''
+      const suffix = item.result.engine === 'ai' ? '_AI重排' : '_重新排序'
+      await props.download(item.result.url, `${prefix}${titleOf(item.sheet.file)}${suffix}.png`)
+    } catch (caught) {
+      setError(message(caught))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function downloadAll(): Promise<void> {
+    const completed = items
+      .map((item, idx) => ({ item, orderNumber: idx + 1 }))
+      .filter((entry): entry is { item: BatchItem & { result: BatchResult }; orderNumber: number } => !!entry.item.result)
+    if (!completed.length || saving) return
+    setSaving(true)
+    setError('')
+    try {
+      const files = completed.map(({ item, orderNumber }) => ({
+        url: item.result.url,
+        name: `${String(orderNumber).padStart(2, '0')}_${titleOf(item.sheet.file)}${item.result.engine === 'ai' ? '_AI重排' : '_重新排序'}.png`,
+      }))
+      if (props.downloadBatch) await props.downloadBatch(files)
+      else for (const file of files) await props.download(file.url, file.name)
+    } catch (caught) {
+      setError(message(caught))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  async function copyOne(item: BatchItem): Promise<void> {
+    const url = item.compareOriginal ? item.sheet.url : item.result?.url
+    if (!url) return
+    setError('')
+    try {
+      await copyImageUrl(url)
+      setCopiedId(item.id)
+      window.setTimeout(() => setCopiedId(cur => cur === item.id ? '' : cur), 1800)
+    } catch (caught) {
+      setError(message(caught))
+    }
+  }
+
+  function inspectAll(focusItemId: string, showOriginal = false): void {
+    const gallery: CreationPreviewImage[] = []
+    let startIndex = 0
+    items.forEach((item, idx) => {
+      const num = idx + 1
+      if (item.id === focusItemId && showOriginal) startIndex = gallery.length
+      if (showOriginal && item.id === focusItemId) {
+        gallery.push({ id: item.id + '-orig', src: item.sheet.url, title: `#${num} 原图 · ${item.sheet.file.name}`, downloadName: item.sheet.file.name })
+      }
+      if (item.result) {
+        if (item.id === focusItemId && !showOriginal) startIndex = gallery.length
+        gallery.push({
+          id: item.id + '-res',
+          src: item.result.url,
+          title: `#${num} ${item.result.engine === 'ai' ? 'AI 重排' : '本机打乱'} · ${item.sheet.file.name}`,
+          downloadName: `${String(num).padStart(2, '0')}_${titleOf(item.sheet.file)}_重排.png`,
+        })
+      }
+    })
+    if (gallery.length) setPreview({ images: gallery, index: startIndex })
+  }
+
+  const primaryLabel = batchRunning
+    ? (batchProgress || '正在批量重排…')
+    : pendingAiCount > 0
+      ? (aiItems.length === items.length
+        ? `开始批量重排（${pendingAiCount} 张 AI）`
+        : `开始批量重排（共 ${items.length} 张 · 处理 ${pendingAiCount} 张 AI）`)
+      : aiItems.length > 0
+        ? `全部重新打乱（${items.length} 张 · 含 ${aiItems.length} 张 AI）`
+        : items.length === 1
+          ? '再打乱一次'
+          : `全部本机打乱（${items.length} 张 · 免费）`
 
   return <section ref={root} className={css.studio} data-reorder-studio="" data-dragging={drop}
     onDragOver={event => {
       if (!Array.from(event.dataTransfer.types).includes('Files')) return
-      event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = busy ? 'none' : 'copy'
-      if (!busy) setDrop(true)
+      event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = locked ? 'none' : 'copy'
+      if (!locked) setDrop(true)
     }}
     onDragLeave={event => { if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setDrop(false) }}
-    onDrop={event => { event.preventDefault(); event.stopPropagation(); setDrop(false); void load(Array.from(event.dataTransfer.files)) }}>
-    <input ref={input} hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="上传合图" data-reorder-input=""
-      onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; if (files.length) void load(files) }} />
-    <input ref={extraInput} hidden type="file" accept="image/png,image/jpeg,image/webp" aria-label="补充同款内容图"
-      onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; if (files.length) void load(files, true) }} />
+    onDrop={event => { event.preventDefault(); event.stopPropagation(); setDrop(false); void addFiles(Array.from(event.dataTransfer.files)) }}>
+    <input ref={input} hidden multiple type="file" accept="image/png,image/jpeg,image/webp" aria-label="上传贴纸图片" data-reorder-input=""
+      onChange={event => { const files = Array.from(event.currentTarget.files ?? []); event.currentTarget.value = ''; if (files.length) void addFiles(files) }} />
 
-    {!showWorkspace ? (
+    {!items.length ? (
       <div className={css.empty}>
-        <div className={css.emptyTop}>
-          <div className={css.modeSwitch} role="group" aria-label="图片用途">
-            <button type="button" aria-pressed={cover} disabled={busy} onClick={() => toggleRoom(true)}><Layers3 size={16}/>商品主图</button>
-            <button type="button" aria-pressed={!cover} disabled={busy} onClick={() => toggleRoom(false)}><LayoutGrid size={16}/>内容图</button>
-          </div>
-        </div>
         <div className={css.art} aria-hidden="true">
           <img src={exampleBefore} alt="" />
           <span><ArrowRight size={22} /></span>
-          {cover ? <div className={css.coverArt}><LayoutIcon layout="heart" /></div> : <img src={exampleAfter} alt="" />}
+          <img src={exampleAfter} alt="" />
         </div>
-        <h2>{cover ? '上传 1688 贴纸主图或 5×5 内容图，一键重排主图' : '上传 5×5 等独立平铺内容图，零失真秒换顺序'}</h2>
-        <p>{cover
-          ? '1688 叠放主图可自动去「超值特惠」红标并重组为心形 / 方形 / 圆形 / 散铺（建议顶部选 GPT 生图）；传平铺图也能本机免费拼主图。'
-          : '自动识别行列，本机直接像素级换位或错落平铺，英文文字与轮廓 100% 清晰不变形。'}</p>
+        <h2>一次上传 1～12 张贴纸图，自动识别并一一对应打乱顺序</h2>
+        <p>支持套图整组拖入（如 1 张整齐平铺图 + 3 张手持/叠放图）：整齐平铺图本机免费秒切打乱，错综叠放图自动交由 AI 按原构图打乱人物与前后顺序，进几张出几张。</p>
         <div className={css.actions}>
-          <button className={css.primary} type="button" onClick={() => input.current?.click()} disabled={busy}>
-            {busy ? <><LoaderCircle size={17} className={css.spin} />正在识别…</> : <><Upload size={17} />选择贴纸图片</>}
+          <button className={css.primary} type="button" onClick={() => input.current?.click()} disabled={locked}>
+            {loadingFiles ? <><LoaderCircle size={17} className={css.spin} />正在识别…</> : <><Upload size={17} />选择贴纸图片（可多选）</>}
           </button>
-          <button type="button" disabled={busy} onClick={() => { void load() }}>试用示例</button>
+          <button type="button" disabled={locked} onClick={() => { void addFiles() }}>试用示例</button>
         </div>
-        <div className={css.hint}>支持拖入或按 <kbd>Ctrl</kbd> + <kbd>V</kbd> 粘贴 · PNG / JPG / WebP · 20 MiB 以内</div>
-        <div className={css.localNote}><ShieldCheck size={15} />独立内容图本机换序免费；1688 叠放主图点「AI 重新排版」才会消耗额度</div>
+        <div className={css.hint}>支持批量拖入或按 <kbd>Ctrl</kbd> + <kbd>V</kbd> 粘贴 · PNG / JPG / WebP · 每次最多 {MAX_BATCH} 张</div>
+        <div className={css.localNote}><ShieldCheck size={15} />整齐网格/多行平铺图本机免费无损打乱；错综叠放图建议使用顶部 GPT 生图模型（自动静默清理促销角标）</div>
         {error ? <p className={css.error} role="alert">{error}</p> : null}
       </div>
     ) : (
       <div className={css.layout}>
-        {/* 左侧控制面板：图片用途 + 原图/分格 + 版式与参数 + 生成栏 */}
-        <aside className={css.form} aria-label="贴纸排版设置">
+        {/* 左侧：批量上传队列 + 自动分类标记 + 精简重排控制 */}
+        <aside className={css.form} aria-label="贴纸批量队列与设置">
           <div className={css.section}>
             <div className={css.heading}>
-              <h3><Layers3 size={16}/>排版用途</h3>
-              <div className={css.modeSwitch} role="group" aria-label="图片用途">
-                <button type="button" aria-pressed={cover} disabled={busy} onClick={() => toggleRoom(true)}>商品主图</button>
-                <button type="button" aria-pressed={!cover} disabled={busy} onClick={() => toggleRoom(false)}>内容图</button>
+              <h3><Layers size={16}/>已传原图（{items.length}/{MAX_BATCH}）</h3>
+              <div className={css.headBtns}>
+                <button type="button" className={css.addBtn} disabled={locked || items.length >= MAX_BATCH} onClick={() => input.current?.click()}>
+                  <Plus size={14}/>添加图片
+                </button>
+                <button type="button" className={css.quiet} disabled={locked} onClick={reset} title="清空当前队列重新上传">
+                  <Trash2 size={13}/>清空
+                </button>
               </div>
             </div>
 
-            {sheet ? (
-              <div className={css.sourceCard}>
-                <div className={css.sourceMeta}>
-                  <FileImage size={15} />
-                  <strong title={sheet.file.name}>{sheet.file.name}</strong>
-                  <span className={css.dim}>{sheet.width}×{sheet.height}</span>
-                  <button type="button" className={css.quiet} disabled={busy} onClick={() => input.current?.click()}><ImagePlus size={14}/>换图</button>
-                  <button type="button" className={css.icon} disabled={busy} aria-label="移除合图" title="移除合图" onClick={reset}><X size={15}/></button>
-                </div>
-                <div className={css.sourceStage}>
-                  <div className={css.paper} style={{ width: `min(100%, ${100 * sheet.width / sheet.height}cqh)`, aspectRatio: `${sheet.width}/${sheet.height}` }}>
-                    <img alt="原始合图" draggable={false} src={sheet.url} data-reorder-original="" />
-                    {cover && !stacked && count > 1 && !lines && <div className={css.picks} style={{
-                      gridTemplateColumns: [...grid.x, 1].map((v, i) => (v - (grid.x[i - 1] ?? 0)) + 'fr').join(' '),
-                      gridTemplateRows: [...grid.y, 1].map((v, i) => (v - (grid.y[i - 1] ?? 0)) + 'fr').join(' '),
-                    }}>
-                      {Array.from({ length: count }, (_, i) => <button type="button" key={i} aria-label={'将第 ' + (i + 1) + ' 张设为主角'}
-                        title={'点选第 ' + (i + 1) + ' 张作为主角'} disabled={busy} aria-pressed={draft.pinned === i}
-                        onClick={() => configure({ pinned: draft.pinned === i ? undefined : i })}>{draft.pinned === i && <span><Pin size={11}/>主角</span>}</button>)}
-                    </div>}
-                    {lines && !stacked && (['x', 'y'] as const).map(axis => grid[axis].map((_, index) =>
-                      <Divider key={axis + index} axis={axis} index={index} grid={grid} move={amend} disabled={busy} pixels={axis === 'x' ? sheet.width : sheet.height} />))}
-                  </div>
-                </div>
-                <div className={css.sourceFoot}>
-                  {stacked ? (
-                    <>
-                      <span className={css.badge}>已识别：1688 叠放主图</span>
-                      <button type="button" className={css.quiet} disabled={busy} onClick={() => extraInput.current?.click()}>
-                        <ImagePlus size={13}/>补充同款内容图本机拼图
+            <div className={css.queueList} data-reorder-queue="">
+              {items.map((item, idx) => {
+                const orderNum = idx + 1
+                const rows = item.grid.y.length + 1
+                const cols = item.grid.x.length + 1
+                const cellTotal = gridCount(item.grid)
+                return <div key={item.id} className={css.queueCard} data-queue-item={orderNum} data-queue-mode={item.mode}>
+                  <div className={css.queueTop}>
+                    <div className={css.thumbWrap}>
+                      <span className={css.orderTag}>#{orderNum}</span>
+                      <img src={item.sheet.url} alt={`原图 ${orderNum}`} data-reorder-original="" onClick={() => inspectAll(item.id, true)} />
+                      <button type="button" className={css.thumbRemove} disabled={locked}
+                        aria-label={`移除第 ${orderNum} 张原图`} title="移除这张原图"
+                        onClick={() => removeItem(item.id)}>
+                        <X size={12} strokeWidth={2.6} />
                       </button>
-                    </>
-                  ) : (
-                    <div className={css.gridControls}>
-                      <label className={css.check}><input type="checkbox" checked={lines} onChange={event => setLines(event.currentTarget.checked)} />分格线</label>
-                      {(['y', 'x'] as const).map(axis => <label key={axis} className={css.axisPick}>
-                        <select aria-label={axis === 'y' ? '行数' : '列数'} value={grid[axis].length + 1} disabled={busy} onChange={event => changeCount(axis, Number(event.currentTarget.value))}>
-                          {Array.from({ length: Math.min(MAX_DIVISIONS, axis === 'y' ? sheet.height : sheet.width) }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
-                        </select>{axis === 'y' ? '行' : '列'}
-                      </label>)}
-                      <button className={css.quiet} type="button" disabled={busy || count < 2} onClick={() => amend({ x: evenCuts(columns), y: evenCuts(rows) })}>等分</button>
-                      <button className={css.quiet} type="button" disabled={busy} onClick={() => {
-                        const initial = sheet.initial
-                        setGrid(initial); setLines(true); setChanged(false); setLocal(undefined); setUseAI(false); setError(''); setAiImages([])
-                        const next = { ...draft, pinned: undefined, columns: initial.x.length + 1 }
-                        setDraft(next)
-                        if (initial.confident) void arrange(sheet, initial, next)
-                      }}><RotateCcw size={12}/>自动识别</button>
-                      {extra && original && <button type="button" className={css.quiet} disabled={busy} onClick={() => { setExplicit(false); useDetected(original, false) }}><ArrowLeft size={12}/>回原主图</button>}
                     </div>
-                  )}
-                </div>
-                {cover && !stacked && !lines && <small className={css.tip}>点击上方某张贴纸可指定 C 位主角{draft.pinned !== undefined ? `（已选第 ${draft.pinned + 1} 张）` : '（当前随机）'}</small>}
-                {lines && !stacked && count > 1 && <small className={css.tip}>拖动绿色分格线让每格包含一张完整贴纸，下载时不含绿线。</small>}
-              </div>
-            ) : (
-              <button type="button" className={css.uploadBox} disabled={busy} onClick={() => input.current?.click()}>
-                <Upload size={18}/><span>上传新贴纸原图开始排版</span>
-              </button>
-            )}
-          </div>
-
-          {sheet && (
-            <div className={css.section}>
-              <div className={css.heading}><h3><LayoutGrid size={16}/>{cover ? '主图版式与细节' : '内容图排布'}</h3></div>
-              <div className={cover ? css.layoutGrid : css.layoutPair} role="group" aria-label="选择版式">
-                {(cover ? coverChoices : sheetChoices).map(style => (
-                  <button key={style} type="button" disabled={busy} aria-pressed={draft.layout === style}
-                    onClick={() => configure({ layout: style })}>
-                    <LayoutIcon layout={style} />
-                    <span>{layoutLabels[style]}</span>
-                  </button>
-                ))}
-              </div>
-
-              {cover ? (
-                <div className={css.paramList}>
-                  <div className={css.paramBlock}>
-                    <div className={css.paramHead}><strong>叠放密度</strong></div>
-                    <div className={css.seg} role="group" aria-label="叠放密度">
-                      {densityOptions.map(opt => (
-                        <button key={opt.id} type="button" disabled={busy} aria-pressed={draft.density === opt.id}
-                          onClick={() => configure({ density: opt.id })}>{opt.label}</button>
-                      ))}
-                    </div>
-                  </div>
-
-                  {stacked ? (
-                    <div className={css.paramBlock}>
-                      <div className={css.paramHead}><strong>C 位主角</strong><small>默认保留原清晰主角防变形</small></div>
-                      <div className={css.seg} role="group" aria-label="中心贴纸">
-                        {heroOptions.map(opt => (
-                          <button key={opt.id} type="button" disabled={busy} aria-pressed={heroPolicy === opt.id}
-                            onClick={() => { setHeroPolicy(opt.id); setAiImages([]); setUseAI(false) }}>{opt.label}</button>
-                        ))}
+                    <div className={css.queueInfo}>
+                      <strong title={item.sheet.file.name}>{item.sheet.file.name}</strong>
+                      <div className={css.queueMeta}>
+                        <span>{item.sheet.width}×{item.sheet.height}</span>
+                        <span className={item.mode === 'ai' ? css.modeAi : css.modeLocal}>{modeBadge(item)}</span>
+                      </div>
+                      <div className={css.queueTools}>
+                        {item.mode === 'ai' ? (
+                          <button type="button" className={css.miniBtn} disabled={locked}
+                            onClick={() => switchItemMode(item, item.sheet.rowSheet.confident ? 'local-rows' : 'local-grid')}>
+                            <Grid2X2 size={12}/>改用本机切块
+                          </button>
+                        ) : (
+                          <>
+                            <button type="button" className={css.miniBtn} disabled={locked}
+                              onClick={() => switchItemMode(item, 'ai')}>
+                              <Sparkles size={12}/>改用 AI 重排
+                            </button>
+                            {item.mode === 'local-grid' && (
+                              <button type="button" className={css.miniBtn} aria-pressed={item.editingGrid} disabled={locked}
+                                onClick={() => patchItem(item.id, cur => ({ ...cur, editingGrid: !cur.editingGrid }))}>
+                                <SlidersHorizontal size={12}/>{item.editingGrid ? '收起分格' : '调分格线'}
+                              </button>
+                            )}
+                          </>
+                        )}
                       </div>
                     </div>
-                  ) : (
-                    <div className={css.paramRow}>
-                      <span>主角贴纸</span>
-                      <button type="button" className={css.quiet} disabled={busy || draft.pinned === undefined}
-                        onClick={() => configure({ pinned: undefined })}>
-                        <Pin size={13}/>{draft.pinned === undefined ? '随机选取（可在原图点选）' : `已锁定第 ${draft.pinned + 1} 张 · 取消`}
-                      </button>
+                  </div>
+
+                  {item.mode === 'local-grid' && item.editingGrid && (
+                    <div className={css.gridDrawer}>
+                      <div className={css.sourceStage}>
+                        <div className={css.paper} style={{ width: `min(100%, ${100 * item.sheet.width / item.sheet.height}cqh)`, aspectRatio: `${item.sheet.width}/${item.sheet.height}` }}>
+                          <img alt={`分格预览 ${orderNum}`} draggable={false} src={item.sheet.url} />
+                          {(['x', 'y'] as const).map(axis => item.grid[axis].map((_, index) =>
+                            <Divider key={axis + index} axis={axis} index={index} grid={item.grid}
+                              move={next => updateItemGrid(item.id, next)} disabled={locked}
+                              pixels={axis === 'x' ? item.sheet.width : item.sheet.height} />))}
+                        </div>
+                      </div>
+                      <div className={css.gridControls}>
+                        {(['y', 'x'] as const).map(axis => <label key={axis} className={css.axisPick}>
+                          <select aria-label={axis === 'y' ? '行数' : '列数'} value={item.grid[axis].length + 1} disabled={locked}
+                            onChange={event => changeItemAxis(item, axis, Number(event.currentTarget.value))}>
+                            {Array.from({ length: Math.min(MAX_DIVISIONS, axis === 'y' ? item.sheet.height : item.sheet.width) }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+                          </select>{axis === 'y' ? '行' : '列'}
+                        </label>)}
+                        <button type="button" className={css.quiet} disabled={locked || cellTotal < 2}
+                          onClick={() => updateItemGrid(item.id, { x: evenCuts(cols), y: evenCuts(rows) })}>等分</button>
+                        <button type="button" className={css.quiet} disabled={locked}
+                          onClick={() => {
+                            const init = item.sheet.initial
+                            updateItemGrid(item.id, init)
+                            if (init.confident) void processSingle(item.id, init, 'local-grid')
+                          }}><RotateCcw size={12}/>自动识别</button>
+                        <button type="button" className={css.applyGridBtn} disabled={locked || cellTotal < 2}
+                          onClick={() => { void processSingle(item.id, item.grid, 'local-grid') }}>按分格重排</button>
+                      </div>
                     </div>
                   )}
-
-                  <label className={css.toggleRow}>
-                    <input type="checkbox" checked={removeBadges} disabled={busy} onChange={e => setRemoveBadges(e.currentTarget.checked)} />
-                    <span>自动清除 1688 红色「超值特惠」促销角标与水印</span>
-                  </label>
-
-                  <label className={css.notesBox}>
-                    <span>补充要求（可选 · 用于 AI 重排）</span>
-                    <input
-                      aria-label="贴纸排版补充要求"
-                      maxLength={240}
-                      disabled={busy}
-                      value={notes}
-                      onChange={e => setNotes(e.target.value)}
-                      placeholder="例如：把戴蝴蝶结那张放中间，四角留白更干净"
-                    />
-                  </label>
                 </div>
-              ) : draft.layout === 'stagger' && count > 1 ? (
-                <div className={css.paramRow}>
-                  <label>每行最多
-                    <select aria-label="每行贴纸数" disabled={busy} value={draft.columns}
-                      onChange={e => configure({ columns: Number(e.currentTarget.value) })}>
-                      {Array.from({ length: Math.min(MAX_DIVISIONS, count) }, (_, i) => <option value={i + 1} key={i}>{i + 1} 张</option>)}
-                    </select>
-                  </label>
-                </div>
-              ) : (
-                <small className={css.tip}>本机整格换位，100% 保留原始像素、英文文字与白边模切细节。</small>
-              )}
+              })}
             </div>
-          )}
 
-          {sheet && (
-            <div className={css.dock}>
-              {error ? <p className={css.error} role="alert">{error}</p> : null}
-              {stacked ? (
-                <>
-                  <label className={css.countSlider}>
-                    <span>AI 生成数量 <strong>{batchCount} 张</strong></span>
-                    <input aria-label="AI 贴纸生成数量" type="range" min={1} max={4} step={1} disabled={busy}
-                      value={batchCount} onChange={e => setBatchCount(Number(e.target.value))} />
-                    <span className={css.ticks}><small>1张</small><small>4张</small></span>
-                  </label>
-                  <button type="button" className={css.primary} data-stack-generate="" disabled={busy || props.busy || aiTooLarge} onClick={() => { void askAI() }}>
-                    {props.busy || working === 'ai'
-                      ? <><LoaderCircle size={16} className={css.spin}/>AI 重排中…</>
-                      : <><Sparkles size={16}/>AI 重新排版 · {batchCount} 张</>}
-                  </button>
-                  <small className={css.dockHint}>
-                    {aiTooLarge ? '原图超过 10 MiB，请压缩后再用 AI 重排。' : '贴纸主图重排建议在顶部选用 GPT 生图模型，自动去 1688 角标并保持原画风。'}
-                  </small>
-                </>
-              ) : (
-                <>
-                  <button type="button" className={css.primary}
-                    disabled={busy || count < 2 || (draft.layout === 'grid' && !!local && count === 2)}
-                    onClick={() => { void arrange(sheet, grid, draft, local) }}>
-                    <Shuffle size={16}/>{actionLabel}
-                  </button>
-                  <div className={css.aiSubBar}>
-                    <div>
-                      <strong>需要更立体阴影 / 换构图？</strong>
-                      <small>{aiTooLarge ? '超过 10 MiB 不可用 AI' : '可交由 AI（建议 GPT 生图）重排'}</small>
-                    </div>
-                    <button type="button" className={css.aiSubBtn}
-                      disabled={busy || props.busy || aiTooLarge || (!!sourceShape && manual && !extra)}
-                      onClick={() => { void askAI() }}>
-                      <Sparkles size={14}/>{props.busy || working === 'ai' ? 'AI 处理中…' : 'AI 重排 1 张'}
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-          )}
-        </aside>
-
-        {/* 右侧主展示舞台：结果大图 + 对比原图 + 多图选稿 + 一键复制/下载 */}
-        <article className={css.card}>
-          <div className={css.header}>
-            <h3>{historyView ? historyView.title : cover ? '商品主图结果' : '内容图排序结果'}</h3>
-            {!historyView && aiImages.length > 0 && local && (
-              <div className={css.tabs}>
-                <button type="button" aria-pressed={!useAI} onClick={() => { setUseAI(false); setCompareOriginal(false) }}>本机无损</button>
-                <button type="button" aria-pressed={useAI} onClick={() => { setUseAI(true); setCompareOriginal(false) }}>AI 重排</button>
-              </div>
-            )}
-            {result && !(aiImages.length > 0 && local && !historyView) && (
-              <span className={css.success} role="status">
-                <Check size={14}/>{historyView || useAI ? `AI 重排 · ${activeAiList.length} 张` : draft.layout === 'grid' ? `本机已换位 ${count} 格` : `本机无损 · ${local?.count} 张`}
-              </span>
-            )}
-            <div className={css.headerRight}>
-              {result && compareSource && (
-                <button type="button" className={css.chipBtn} aria-pressed={compareOriginal} onClick={() => setCompareOriginal(v => !v)}>
-                  <Layers size={13}/>{compareOriginal ? '看结果' : '对比原图'}
-                </button>
-              )}
-              {result && <button className={css.icon} type="button" aria-label="放大排序结果" title="放大排序结果" onClick={() => inspect(compareSource ? 1 + (useAI || historyView ? aiIndex : 0) : 0)}><Expand size={15}/></button>}
-            </div>
-          </div>
-
-          <div className={css.stage}>
-            {working === 'sorting' || working === 'ai' ? (
-              <div className={css.wait} role="status">
-                <LoaderCircle className={css.spin} size={26}/>
-                <strong>{working === 'sorting' ? '正在本机重排贴纸…' : '正在用 AI 重新排版…'}</strong>
-                <span>{working === 'ai' ? '保持原画风与白边模切质感，自动清理促销角标' : '原像素无损搬运，请稍候'}</span>
-              </div>
-            ) : shownUrl ? (
-              <button className={css.result} type="button" onClick={() => inspect(compareOriginal ? 0 : (compareSource ? 1 + (useAI || historyView ? aiIndex : 0) : 0))} aria-label="查看排序大图">
-                <img src={shownUrl} alt="排序结果" data-reorder-result="" />
-                {compareOriginal && <span className={css.compareBadge}>原始原图</span>}
+            {items.length < MAX_BATCH && (
+              <button type="button" className={css.uploadBox} disabled={locked} onClick={() => input.current?.click()}>
+                <ImagePlus size={16}/><span>继续添加图片（支持多选 / 拖入 / Ctrl+V）</span>
               </button>
-            ) : stacked ? (
-              <div className={css.composition} data-stack-guide="">
-                <LayoutIcon layout={draft.layout} />
-                <strong>{layoutLabels[draft.layout]} · 目标版式预览</strong>
-                <span>左侧选好版式、密度与主角策略后，点击「AI 重新排版」即可生成全新主图（自动去除 1688 促销红标）。</span>
-              </div>
-            ) : (
-              <div className={css.wait} role="status">
-                <Grid2X2 size={26} />
-                <strong>{changed ? '确认分格后即可重排' : '请先确认左侧分格线'}</strong>
-                <span>{changed ? '拖动绿线微调后，点击左侧主按钮重排。' : sheet?.initial.warning ?? '调整行列数后再试一次。'}</span>
-              </div>
             )}
           </div>
 
-          <div className={css.resultFoot}>
-            {(historyView || useAI) && activeAiList.length > 1 && (
-              <div className={css.thumbs}>
-                {activeAiList.map((img, i) => (
-                  <button key={img.url} type="button" aria-label={`查看第 ${i + 1} 张排版结果`} aria-pressed={i === aiIndex && !compareOriginal}
-                    onClick={() => { setAiIndex(i); setCompareOriginal(false) }}>
-                    <img src={img.url} alt="" />
+          {aiItems.length > 0 && (
+            <div className={css.section}>
+              <div className={css.heading}>
+                <h3><Sparkles size={16}/>AI 重排方式</h3>
+                <small>仅作用于「错综叠放」图片</small>
+              </div>
+              <div className={css.layoutChips} role="group" aria-label="AI 构图方式">
+                {aiLayouts.map(opt => (
+                  <button key={opt.id} type="button" disabled={locked} aria-pressed={aiLayout === opt.id} title={opt.tip}
+                    onClick={() => setAiLayout(opt.id)}>
+                    {opt.label}
                   </button>
                 ))}
               </div>
-            )}
-            <div className={css.resultActions}>
-              <small className={css.metaText} title={activeAi?.metadata ? metadataHint(activeAi.metadata) : undefined}>
-                {result
-                  ? (historyView || useAI) && activeAi?.metadata
-                    ? metadataLabel(activeAi.metadata)
-                    : '本机无损 PNG · 无 AI 元数据'
-                  : '支持在最左栏「AI 排版记录」随时回看历史结果'}
-              </small>
-              <div className={css.btnRow}>
-                <button type="button" className={css.ghostBtn} disabled={!result || busy} onClick={() => { void copyResult() }}>
-                  {copied ? <><Check size={14}/>已复制</> : <><Copy size={14}/>复制</>}
-                </button>
-                <button type="button" className={css.downloadBtn} disabled={!result || busy} onClick={() => { void save() }}>
-                  <Download size={14}/>{working === 'saving' ? '正在保存…' : '下载图片'}
-                </button>
-                {(historyView || useAI) && activeAiList.length > 1 && (
-                  <button type="button" className={css.ghostBtn} disabled={busy} onClick={() => { void saveAll() }}>
-                    全部下载
-                  </button>
-                )}
-              </div>
+              <small className={css.tip}>{aiLayouts.find(item => item.id === aiLayout)?.tip}</small>
+              <label className={css.notesBox}>
+                <span>补充要求（可选）</span>
+                <input
+                  aria-label="贴纸排版补充要求"
+                  maxLength={240}
+                  disabled={locked}
+                  value={notes}
+                  onChange={e => setNotes(e.target.value)}
+                  placeholder="例如：把香蕉猫放显眼位置，四周顺序打乱更明显"
+                />
+              </label>
             </div>
+          )}
+
+          <div className={css.dock}>
+            {error ? <p className={css.error} role="alert">{error}</p> : null}
+            <div className={css.summaryLine}>
+              <span>本批共 <strong>{items.length}</strong> 张</span>
+              <small>{localCount} 张本机免费 · {aiItems.length} 张 AI 重排</small>
+            </div>
+            <button type="button" className={css.primary} data-reorder-batch-run="" disabled={locked}
+              onClick={() => { void runBatch(pendingAiCount === 0) }}>
+              {batchRunning
+                ? <><LoaderCircle size={16} className={css.spin}/>{primaryLabel}</>
+                : pendingAiCount > 0
+                  ? <><Sparkles size={16}/>{primaryLabel}</>
+                  : <><Shuffle size={16}/>{primaryLabel}</>}
+            </button>
+            <small className={css.dockHint}>
+              {aiItems.length > 0
+                ? '进几张出几张、顺序一一对应 · 叠放图建议在顶部选用 GPT 生图模型（自动去除促销角标）'
+                : '本机像素级切块重排，零失真、零额度消耗 · 点左栏「新创作」可随时开启下一组'}
+            </small>
+          </div>
+        </aside>
+
+        {/* 右侧：与左列严格 1 对 1 顺序对应的重排结果画廊 */}
+        <article className={css.card}>
+          <div className={css.header}>
+            <h3>重排结果（{readyItems.length} / {items.length} 张）</h3>
+            {batchRunning && batchProgress && <span className={css.progressPill}><LoaderCircle size={13} className={css.spin}/>{batchProgress}</span>}
+            <div className={css.headerRight}>
+              <button type="button" className={css.downloadBtn} disabled={!readyItems.length || locked} onClick={() => { void downloadAll() }}>
+                <Download size={14}/>{saving ? '正在打包…' : readyItems.length > 1 ? `全部下载（${readyItems.length} 张）` : '下载图片'}
+              </button>
+            </div>
+          </div>
+
+          <div className={items.length === 1 ? css.singleGrid : css.resultGrid} data-reorder-results="">
+            {items.map((item, idx) => {
+              const orderNum = idx + 1
+              const shown = item.compareOriginal ? item.sheet.url : item.result?.url
+              const isAi = item.mode === 'ai'
+              return <section key={item.id} className={css.resultItem} data-result-item={orderNum}>
+                <div className={css.resultItemHead}>
+                  <span className={css.resultOrder}>#{orderNum}</span>
+                  <strong title={item.sheet.file.name}>{item.sheet.file.name}</strong>
+                  <span className={item.result?.engine === 'ai' || (isAi && !item.result) ? css.modeAi : css.modeLocal}>
+                    {item.result
+                      ? (item.result.engine === 'ai' ? 'AI 已重排' : `本机已打乱 · ${item.result.count} 贴`)
+                      : isAi ? '待 AI 重排' : '待分格确认'}
+                  </span>
+                  <div className={css.resultHeadBtns}>
+                    {item.result && (
+                      <button type="button" className={css.chipBtn} aria-pressed={item.compareOriginal}
+                        onClick={() => patchItem(item.id, cur => ({ ...cur, compareOriginal: !cur.compareOriginal }))}>
+                        {item.compareOriginal ? '看结果' : '对比原图'}
+                      </button>
+                    )}
+                    {item.result && (
+                      <button type="button" className={css.icon} aria-label={`放大第 ${orderNum} 张结果`} title="放大查看"
+                        onClick={() => inspectAll(item.id, item.compareOriginal)}>
+                        <Expand size={14}/>
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                <div className={items.length === 1 ? css.stageSingle : css.stageTile}>
+                  {item.status === 'running' ? (
+                    <div className={css.wait} role="status">
+                      <LoaderCircle className={css.spin} size={24}/>
+                      <strong>{isAi ? '正在用 AI 重排顺序…' : '正在本机切块打乱…'}</strong>
+                      <span>{isAi ? `按「${layoutLabels[aiLayout]}」重新排列人物与前后层次` : '原像素无损换位中'}</span>
+                    </div>
+                  ) : item.status === 'error' ? (
+                    <div className={css.wait} role="alert">
+                      <p className={css.error}>{item.error || '这张图片重排未成功'}</p>
+                      <button type="button" className={css.ghostBtn} disabled={locked} onClick={() => { void processSingle(item.id) }}>
+                        <RotateCcw size={13}/>重试这张
+                      </button>
+                    </div>
+                  ) : shown ? (
+                    <button type="button" className={css.result} onClick={() => inspectAll(item.id, item.compareOriginal)} aria-label={`查看第 ${orderNum} 张大图`}>
+                      <img src={shown} alt={`第 ${orderNum} 张重排结果`} data-reorder-result="" />
+                      {item.compareOriginal && <span className={css.compareBadge}>原图 #{orderNum}</span>}
+                    </button>
+                  ) : (
+                    <div className={css.wait} role="status">
+                      {isAi ? <Sparkles size={24}/> : <Grid2X2 size={24}/>}
+                      <strong>{isAi ? '已识别为错综叠放图' : '请先在左侧调整分格线'}</strong>
+                      <span>{isAi ? '点击左侧「开始批量重排」或下方「单张重排」开始打乱顺序' : '在左侧展开「调分格线」确认行列后即可免费打乱'}</span>
+                      {isAi && (
+                        <button type="button" className={css.ghostBtn} disabled={locked} onClick={() => { void processSingle(item.id) }}>
+                          <Sparkles size={13}/>仅重排此张
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </div>
+
+                <div className={css.resultItemFoot}>
+                  <small className={css.metaText} title={item.result?.metadata ? metadataHint(item.result.metadata) : undefined}>
+                    {item.result
+                      ? item.result.engine === 'ai' && item.result.metadata
+                        ? metadataLabel(item.result.metadata)
+                        : '本机无损 PNG · 无 AI 元数据'
+                      : isAi ? '建议顶部选 GPT 生图' : '本机免费无损'}
+                  </small>
+                  <div className={css.btnRow}>
+                    <button type="button" className={css.ghostBtn} disabled={locked || (item.mode === 'local-grid' && gridCount(item.grid) < 2)}
+                      onClick={() => { void processSingle(item.id) }}>
+                      <Shuffle size={13}/>{item.result ? '重排此张' : '开始此张'}
+                    </button>
+                    <button type="button" className={css.ghostBtn} disabled={!item.result || locked} onClick={() => { void copyOne(item) }}>
+                      {copiedId === item.id ? <><Check size={13}/>已复制</> : <><Copy size={13}/>复制</>}
+                    </button>
+                    <button type="button" className={css.downloadSm} disabled={!item.result || locked} onClick={() => { void downloadOne(item, orderNum) }}>
+                      <Download size={13}/>下载
+                    </button>
+                  </div>
+                </div>
+              </section>
+            })}
           </div>
         </article>
       </div>

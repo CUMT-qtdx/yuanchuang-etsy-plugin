@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
-import { detectGrid, evenCuts, gridCount, planTiles, validGrid } from '../src/etsy/reorder/grid.ts'
+import { detectGrid, detectStickerRows, evenCuts, gridCount, planTiles, shuffleSlotOrder, validGrid } from '../src/etsy/reorder/grid.ts'
 import { coverPlan, contentPlan, detectStack } from '../src/etsy/reorder/layout.ts'
 import { reorderOptions, reorderPrompt } from '../src/etsy/reorder/prompt.ts'
 import { nearestRatio } from '../src/etsy/reorder/sheet.ts'
@@ -164,8 +164,51 @@ test('主图与内容图采用各自的约束，错误分格或编造的版式�
   assert.match(reorderPrompt({...main,layout:'scatter'}),/SCATTER FLAT-LAY/)
   assert.doesNotMatch(reorderPrompt(main),/non-overlapping, upright/)
   assert.match(reorderPrompt({source:'sheet',layout:'stagger'}),/offset rows/)
+  assert.match(reorderPrompt({source:'stack',layout:'follow'}),/FOLLOW SOURCE COMPOSITION FORMAT/)
+  assert.match(reorderPrompt({source:'stack'}),/FOLLOW SOURCE COMPOSITION FORMAT/)
   for(const item of [{layout:'bad'}, {source:'stack',layout:'grid'}, {layout:'circle',density:'???'},{source:'sheet',heroIndex:35,count:25}]){
     assert.throws(()=>reorderOptions(item))
   }
   assert.equal(detectStack({width:10,height:10,data:new Uint8ClampedArray(400).fill(255)}),undefined)
+})
+
+test('每行张数不等的整齐 50 贴平铺图（7-7-7-8-7-7-7）可精准识别并全员换位，重叠大堆不误切', () => {
+  const rowCounts = [7, 7, 7, 8, 7, 7, 7]
+  const width = 700, height = 700
+  const data = new Uint8ClampedArray(width * height * 4)
+  data.fill(255)
+  const rowH = Math.floor(height / rowCounts.length)
+  for (let r = 0; r < rowCounts.length; r++) {
+    const cols = rowCounts[r]
+    const colW = Math.floor(width / cols)
+    const cy = Math.floor((r + 0.5) * rowH)
+    for (let c = 0; c < cols; c++) {
+      const cx = Math.floor((c + 0.5) * colW)
+      const rx = Math.floor(colW * 0.34), ry = Math.floor(rowH * 0.34)
+      for (let y = cy - ry; y <= cy + ry; y++) for (let x = cx - rx; x <= cx + rx; x++) {
+        if ((x - cx) ** 2 / (rx * rx) + (y - cy) ** 2 / (ry * ry) <= 1) {
+          const i = (y * width + x) * 4
+          data[i] = 190; data[i + 1] = 110; data[i + 2] = 90; data[i + 3] = 255
+        }
+      }
+    }
+  }
+  const detected = detectStickerRows({ width, height, data })
+  assert.equal(detected.confident, true)
+  assert.deepEqual(detected.rowCounts, rowCounts)
+  assert.equal(detected.slots.length, 50)
+  const order = shuffleSlotOrder(detected.slots.length, undefined, rng(123))
+  assert.equal(order.length, 50)
+  assert.equal(new Set(order).size, 50)
+  assert.ok(order.every((id, i) => id !== i))
+
+  // 中央一整块圆堆绝不应被误识别为平铺行
+  const pile = new Uint8ClampedArray(400 * 400 * 4).fill(255)
+  for (let y = 0; y < 400; y++) for (let x = 0; x < 400; x++) {
+    if ((x - 200) ** 2 + (y - 200) ** 2 < 170 ** 2) {
+      const i = (y * 400 + x) * 4
+      pile[i] = 120; pile[i + 1] = 140; pile[i + 2] = 170; pile[i + 3] = 255
+    }
+  }
+  assert.equal(detectStickerRows({ width: 400, height: 400, data: pile }).confident, false)
 })

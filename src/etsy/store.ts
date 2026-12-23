@@ -6,6 +6,7 @@ import { MAX_PRODUCT_IMAGE_BYTES } from '../image-limits.ts'
 import type { GeneratedImage } from '../protocol.ts'
 import { imageDataRoot } from '../image-storage-path.ts'
 import { prepareDisplayImage } from '../metadata/generated.ts'
+import { isWorkroomId } from '../studios/registry.ts'
 import type { CreationGroup, EtsyProduct } from './types.ts'
 
 export class EtsyStore {
@@ -67,6 +68,7 @@ export class EtsyStore {
           id: typeof item.id === 'string' ? item.id.trim() : '',
           name: typeof item.name === 'string' ? item.name.trim() : '',
           createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : 0,
+          ...(isWorkroomId(item.scope) && item.scope !== 'felt' ? { scope: item.scope } : {}),
         }))
         .filter(item => /^[a-zA-Z0-9-]{1,80}$/.test(item.id) && item.name !== '')
     } catch (error) {

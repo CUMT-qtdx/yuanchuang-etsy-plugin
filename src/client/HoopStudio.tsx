@@ -21,7 +21,7 @@ const Sample = memo(HoopPreview)
 const newDesign = '__new_hoop__'
 const fileTypes = ['image/jpeg', 'image/png', 'image/webp']
 const failure = (error: unknown): string => error instanceof Error ? error.message : '处理失败，请重试'
-const quickRevisions = ['蝴蝶结再贴合框肩', '针毡再平实柔和些', '绣字再细更自然', '背景光线更自然']
+const quickRevisions = ['蝴蝶结压低遮住金属环', '针毡再平实柔和些', '绣字再细更自然', '背景光线更自然']
 
 function readPhoto(blob: Blob): Promise<string> {
   if (!fileTypes.includes(blob.type) || !blob.size || blob.size > 10 * 1024 * 1024) {
@@ -286,12 +286,12 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
               {settings.fabric === fabric.id && <i className={css.tick}><Check size={11} strokeWidth={3}/></i>}
             </button>)}
           </div>
-          <div className={css.label}><strong>顶部蝴蝶结</strong><span>必选 · {material.bow.code} 款</span></div>
-          <div className={css.tiles} role="group" aria-label="顶部蝴蝶结">
+          <div className={css.label}><strong>顶部蝴蝶结</strong><span>{settings.bow === 'none' ? '不带蝴蝶结 · 裸露古铜挂环' : `${material.bow.code} 款 · 绑在顶部挂环上`}</span></div>
+          <div className={css.bowTiles} role="group" aria-label="顶部蝴蝶结">
             {hoopBows.map(bow => <button type="button" key={bow.id} className={css.tile} aria-pressed={settings.bow === bow.id}
-              aria-label={bow.code + ' 款 ' + bow.label} onClick={() => change({ bow: bow.id })}>
-              <span className={css.ribbon}><BowSwatch bow={bow.id}/></span>
-              <span className={css.tileName}><b>{bow.code}</b>{bow.label}</span>
+              aria-label={bow.id === 'none' ? bow.label : bow.code + ' 款 ' + bow.label} onClick={() => change({ bow: bow.id })}>
+              <span className={css.ribbon} data-bow={bow.id}><BowSwatch bow={bow.id}/></span>
+              <span className={css.tileName}>{bow.id !== 'none' && <b>{bow.code}</b>}{bow.label}</span>
               {settings.bow === bow.id && <i className={css.tick}><Check size={11} strokeWidth={3}/></i>}
             </button>)}
           </div>
@@ -353,7 +353,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
             <div className={css.pills}>
               <span>{material.shape.label}</span>
               <span>{fabricNum}号 {material.fabric.label}</span>
-              <span>{material.bow.code}款 {material.bow.label}</span>
+              <span>{settings.bow === 'none' ? '不带蝴蝶结' : `${material.bow.code}款 ${material.bow.label}`}</span>
               <span>{material.scene.label}</span>
               <span>{material.style.label}</span>
             </div>

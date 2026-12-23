@@ -70,10 +70,12 @@
 .detailRow label{display:grid;gap:6px;min-width:0;font-weight:600}
 .detailRow :is(input,select){font-size:12px;font-weight:400;height:36px;padding:5px 9px}
 .tiles{grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.bowTiles{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
 .studio .tile{min-width:0;position:relative;padding:3px;flex-direction:column;align-items:stretch;gap:0;overflow:hidden;border-radius:9px;font-size:12px}
 .studio .tile[aria-pressed=true]{border-color:var(--h-accent);box-shadow:0 0 0 1px var(--h-accent) inset;background:var(--h-picked);color:var(--h-accent);font-weight:600}
 .weave,.ribbon,.scene{display:block;width:100%;height:clamp(29px,3.1cqi,46px);border-radius:6px;overflow:hidden}
 .ribbon{height:clamp(38px,4.2cqi,54px);background:linear-gradient(130deg,#a6afa0,#637465)}
+.ribbon[data-bow=none]{background:linear-gradient(145deg,#f5f2eb,#e4ded2)}
 .tileName{display:flex;align-items:center;justify-content:center;gap:5px;min-height:23px;padding-top:2px;white-space:nowrap}
 .tileName b{font-size:10px;font-weight:650;opacity:.8;font-variant-numeric:tabular-nums}
 .tick{position:absolute;top:6px;right:6px;display:grid;place-items:center;width:17px;height:17px;border:1px solid #fff9;border-radius:50%;background:var(--h-solid);color:#fff;box-shadow:0 1px 3px #242c2833}
@@ -145,7 +147,7 @@
   .side{position:static}
 }
 @container hoop (max-width:475px){
-  .tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .tiles,.bowTiles{grid-template-columns:repeat(3,minmax(0,1fr))}
   .pair,.detailRow{grid-template-columns:minmax(0,1fr)}
   .reviseRow{flex-direction:column}
   .stage .sample,.studio .result{height:clamp(250px,78cqi,360px)}

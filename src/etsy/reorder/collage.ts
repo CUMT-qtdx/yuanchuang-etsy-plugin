@@ -1,5 +1,5 @@
 import { gridCount, validGrid, type Grid } from './grid.ts'
-import { coverPlan, contentPlan, isCover, type Density, type Placement, type StickerLayout } from './layout.ts'
+import { coverPlan, contentPlan, isCover, type Density, type LocalCoverShape, type Placement, type StickerLayout } from './layout.ts'
 import type { ReorderSheet, SortedSheet } from './sheet.ts'
 
 type Cutout = { canvas: HTMLCanvasElement; index: number; width: number; height: number }
@@ -141,7 +141,7 @@ export class StickerComposer {
     for(const item of this.cache?.items ?? []) item.canvas.width=0
     this.cache=undefined
   }
-  async make(source: ReorderSheet, grid: Grid, layout: Exclude<StickerLayout, 'grid'>, density: Density,
+  async make(source: ReorderSheet, grid: Grid, layout: Exclude<StickerLayout, 'grid' | 'follow'>, density: Density,
     columns: number, heroIndex?: number, previousHero?: number): Promise<Composition> {
     const key=JSON.stringify([grid.x,grid.y])
     if(this.cache?.sheet!==source || this.cache.grid!==key) {
@@ -155,7 +155,7 @@ export class StickerComposer {
     if (cover && heroIndex !== undefined && selected < 0) throw new Error('选中的格子是空白，请换一张主角贴纸。')
     let main = selected >= 0 ? selected : Math.floor(Math.random()*items.length)
     if (selected < 0 && items[main].index === previousHero) main=(main+1)%items.length
-    const plan = isCover(layout) ? coverPlan(items.length,layout,density,main) : contentPlan(items.length,Math.min(items.length,columns))
+    const plan = cover ? coverPlan(items.length,layout as LocalCoverShape,density,main) : contentPlan(items.length,Math.min(items.length,columns))
     // 将更饱满的贴纸分给心形两翼和底尖，减少窄长字标在轮廓上造成的缺口。
     if (layout==='heart' && plan.length >= 9) {
       const ratio = (p: Placement): number => items[p.index].height / items[p.index].width

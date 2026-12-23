@@ -35,7 +35,7 @@ test('原款规划完整保留任意商品，转换材质和立体化均不会�
   }
 })
 
-test('真实 HTTP 参考入口的四档均接受1张和8张，并正确传递preserve', async t => {
+test('真实 HTTP 参考入口的四档均接受1张和4张，越界数量被拒绝，并正确传递preserve', async t => {
   const captured = []
   const routes = makeEtsyRoutes({ workflow: { async start(value, _, reference) { captured.push({ value, reference }); return { id: 'mock-product', creativity: reference.creativity, images: Array.from({ length: value.count }, () => ({})) } } }, guard: () => true, parse: value => value, normalize: request => ({ ok: true, request }) })
   const route = routes.find(r => r.path.endsWith('/reference'))
@@ -44,7 +44,7 @@ test('真实 HTTP 参考入口的四档均接受1张和8张，并正确传递pre
   t.after(() => new Promise(resolve => server.close(resolve)))
   const url = `http://127.0.0.1:${server.address().port}${route.path}`
   for (const creativity of ['preserve', 'gentle', 'balanced', 'bold']) {
-    for (const count of [1, 8]) {
+    for (const count of [1, 4]) {
       const response = await fetch(url, { method: 'POST', body: JSON.stringify({ ...input({ count, maxCalls: 100 }), image, creativity, autoCheck: false, copyTiming: 'selected' }) })
       const body = await response.json()
       assert.equal(body.ok, true, JSON.stringify(body))
@@ -52,10 +52,10 @@ test('真实 HTTP 参考入口的四档均接受1张和8张，并正确传递pre
       assert.equal(body.value.creativity, creativity)
     }
   }
-  for (const count of [0, 9]) {
+  for (const count of [0, 5]) {
     const body = await (await fetch(url, { method: 'POST', body: JSON.stringify({ ...input({ count, maxCalls: 100 }), image, creativity: 'preserve' }) })).json()
     assert.equal(body.ok, false)
-    assert.match(body.message, /1 到 8/)
+    assert.match(body.message, /1 到 4/)
   }
   assert.equal(captured.length, 8)
 })

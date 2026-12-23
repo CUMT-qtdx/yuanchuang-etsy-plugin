@@ -1,4 +1,4 @@
-// 三个入口使用同一个真实工作流和 HTTP 路由，只替换外部模型与更新源。
+// 四工作台（羊毛毡 / 绣绷 / 贴纸排版 / 挂饰）使用同一个真实工作流和 HTTP 路由，只替换外部模型与更新源。
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -53,7 +53,7 @@ try {
   const button = name => page.getByRole('button', { name, exact: true })
   const capture = async name => { await page.screenshot({ path: join(out, name + '.png'), animations: 'disabled' }) }
   await tab('felt').waitFor()
-  assert.equal(await page.locator('[data-studio-tab]').count(), 3)
+  assert.equal(await page.locator('[data-studio-tab]').count(), 4)
   assert.equal(await page.locator('[data-studio-version]').textContent(), PLUGIN_VERSION)
   await page.locator('[data-studio-models] summary').filter({ hasText: 'mock-image' }).waitFor()
   await capture('羊毛毡')
@@ -64,76 +64,136 @@ try {
   await page.locator('[data-studio-models] summary').filter({ hasText: 'mock-alt' }).click()
   assert.equal(saved.model, 'mock-alt')
 
+  // 1. 羊毛毡保留草稿，验证生成数量滑块为 1-4 张
+  const feltSlider = page.getByLabel('生成图片数量', { exact: true })
+  assert.equal(await feltSlider.getAttribute('min'), '1')
+  assert.equal(await feltSlider.getAttribute('max'), '4')
   const note = page.getByLabel('补充想法（可不填）')
   await note.fill('保留这次的羊毛毡草稿')
   await page.getByLabel('参考图片', { exact: true }).setInputFiles({ name: '测试.png', mimeType: 'image/png', buffer: mockDesignImage(2) })
   await page.locator('[data-reference-item]').waitFor()
+
+  // 2. 绣绷工作台（验证左侧「新创作」按钮存在 + 生成）
   await tab('hoop').click()
   await page.locator('[data-hoop-studio]').waitFor()
+  await page.locator('[data-studio-new="hoop"]').waitFor()
   await capture('绣绷')
   await page.getByLabel('绣绷图案描述').fill('侧身站立的小黄鸭，橙色小脚和金黄色翅膀')
   await button('窗边手持').click()
   await page.getByLabel('刺绣点缀').selectOption('daisy')
   await page.locator('[data-hoop-generate]').click()
+
+  // 3. 贴纸排版工作台（验证左侧「新创作」按钮存在 + 批量上传/本机打乱/AI重排/清空重置）
   await tab('reorder').click()
-  await capture('图片排序')
+  await page.locator('[data-studio-new="reorder"]').waitFor()
+  await capture('贴纸排版-入口')
   await button('试用示例').click()
-  await button('再打乱一次').waitFor()
-  await button('再打乱一次').click()
-  await capture('本机重排')
+  await page.locator('[data-reorder-result]').first().waitFor()
+  await capture('贴纸排版-本机重排')
   const download = page.waitForEvent('download')
-  await button('下载图片').click()
+  await button('下载').click()
   const file = await download
   assert.match(file.suggestedFilename(), /\.png$/i)
   assert.equal((await readFile(await file.path())).subarray(1, 4).toString(), 'PNG')
+  await button('改用 AI 重排').click()
+  await page.locator('[data-reorder-batch-run]').click()
+  await page.locator('[data-reorder-result]').first().waitFor()
+  assert.equal(calls.length, 2)
+  assert.match(calls[1].prompt, /FOLLOW SOURCE COMPOSITION FORMAT/)
+  // 点击最左栏绿色「新创作」应立刻重置贴纸工作台
+  await page.locator('[data-studio-new="reorder"]').click()
+  await button('选择贴纸图片（可多选）').waitFor()
+
+  // 4. 新建第四工作台「挂饰」（验证左侧「新创作」按钮 + 上传 + 右上角删除 + 切换场景 + 生成 + 精修）
+  await tab('charm').click()
+  await page.locator('[data-charm-studio]').waitFor()
+  await page.locator('[data-studio-new="charm"]').waitFor()
+  await capture('挂饰-空态')
+  await page.getByLabel('挂饰实物原图', { exact: true }).setInputFiles({ name: '银饰原图.png', mimeType: 'image/png', buffer: mockDesignImage(3) })
+  await button('移除挂饰实物原图').waitFor()
+  await page.getByRole('button', { name: /指尖轻提悬垂/ }).click()
+  await page.getByLabel('挂饰补充要求').fill('蓝蛋白石朝向正面')
+  await capture('挂饰-选材')
+  await page.locator('[data-charm-generate]').click()
+  await page.locator('[data-charm-actual-size]').waitFor()
+  await capture('挂饰-成品')
+  assert.equal(calls.length, 3)
+  assert.match(calls[2].prompt, /FINGERTIP-HELD DANGLING SHOT/)
+  await page.locator('[data-studio-new="charm"]').click()
+  await button('移除挂饰实物原图').waitFor({ state: 'detached' })
+
+  // 回查绣绷成品 + 羊毛毡生图 + 共享模型一致性
   await tab('hoop').click()
   await page.locator('[data-actual-size]').waitFor()
-  await capture('绣绷成品')
-  await button('看大图').click()
-  await page.locator('[data-creation-full-image]').waitFor()
-  await page.keyboard.press('Escape')
-  assert.equal(calls.length, 1)
   await tab('felt').click()
   assert.equal(await note.inputValue(), '保留这次的羊毛毡草稿')
-  assert.equal(await page.locator('[data-reference-item]').count(), 1)
-  assert.equal(await page.locator('[data-creation-project]').count(), 0)
   await page.getByRole('radio', { name: '原封不动', exact: true }).click()
   await button('生成 1 张').click()
   await page.locator('[data-design-plan] img').first().waitFor()
-  await page.locator('[data-metadata-status]').first().waitFor()
-  assert.equal(calls.length, 2); assert.ok(calls[1].feltContext)
-  await tab('reorder').click()
-  await button('AI 重排 1 张').click()
-  await page.getByRole('button', { name: 'AI 重排', exact: true, pressed: true }).waitFor()
-  assert.equal(calls.length, 3); assert.ok(calls[2].prompt.startsWith('Rearrange'))
+  assert.equal(calls.length, 4)
   assert.ok(calls.every(c => c.channelId === group.id && c.model === 'mock-alt'))
   assert.equal((await f.workflow.list('hoop')).length, 1)
   assert.equal((await f.workflow.list('reorder')).length, 1)
+  assert.equal((await f.workflow.list('charm')).length, 1)
   assert.equal((await f.workflow.list('products')).length, 1)
+
+  // 验证绣绷刷新恢复、左侧分组/右键重命名/移动/删除与「新创作」
   await tab('hoop').click()
   await page.reload()
   await page.locator('[data-actual-size]').waitFor()
-  await button('新建绣绷').click()
+  await page.locator('[data-creation-history="hoop"]').waitFor()
+  await page.locator('[data-creation-history="hoop"] button[aria-label="新建分组"]').waitFor()
+  // 右键绣绷历史记录 -> 验证右键菜单与新建分组移入 + 重命名
+  const hoopItem = page.locator('[data-creation-history="hoop"] [data-creation-project]').first()
+  await hoopItem.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '重新命名', exact: true }).waitFor()
+  await page.getByRole('menuitem', { name: '＋ 新建分组并移入…', exact: true }).click()
+  await page.getByLabel('分组名称', { exact: true }).fill('小黄鸭系列')
+  await button('保存分组').click()
+  await page.locator('[data-creation-history="hoop"] [data-creation-group]').filter({ hasText: '小黄鸭系列' }).waitFor()
+  await hoopItem.click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '重新命名', exact: true }).click()
+  await page.getByLabel('创作名称', { exact: true }).fill('测试绣绷·小黄鸭')
+  await button('保存名称').click()
+  await page.locator('[data-creation-history="hoop"]').getByText('测试绣绷·小黄鸭').waitFor()
+  await hoopItem.click({ button: 'right' })
+  await capture('绣绷-左侧分组右键')
+  await page.keyboard.press('Escape')
+  // 切换至挂饰验证分组完全隔离、数量滑块为 1-4 张，以及右键删除
+  await tab('charm').click()
+  await page.locator('[data-creation-history="charm"] button[aria-label="新建分组"]').waitFor()
+  assert.equal(await page.locator('[data-creation-history="charm"]').getByText('小黄鸭系列').count(), 0)
+  assert.equal(await page.getByLabel('挂饰生成数量', { exact: true }).getAttribute('max'), '4')
+  await page.locator('[data-creation-history="charm"] [data-creation-project]').first().click({ button: 'right' })
+  await capture('挂饰-左侧右键')
+  await page.keyboard.press('Escape')
+  // 切换至贴纸排版验证同样拥有左侧分组与右键菜单
+  await tab('reorder').click()
+  await page.locator('[data-creation-history="reorder"] button[aria-label="新建分组"]').waitFor()
+  await page.locator('[data-creation-history="reorder"] [data-creation-project]').first().click({ button: 'right' })
+  await page.getByRole('menuitem', { name: '删除本次创作', exact: true }).waitFor()
+  await page.keyboard.press('Escape')
+  // 回到绣绷点击「新创作」验证重置
+  await tab('hoop').click()
+  await page.locator('[data-studio-new="hoop"]').click()
   await page.waitForFunction(() => document.querySelector('[aria-label="绣绷图案描述"]')?.value === '')
+
+  // 响应式 4 档宽度验证 4 个工作台零横向溢出
   const widths = [1280, 1024, 768, 390]
   for (const width of widths) {
     await page.setViewportSize({ width, height: 850 })
-    for (const room of ['felt', 'hoop', 'reorder']) {
+    for (const room of ['felt', 'hoop', 'reorder', 'charm']) {
       await tab(room).click()
       const bounds = await page.locator('[data-reference-studio]').evaluate(el => ({
         width: el.clientWidth, overflow: el.scrollWidth - el.clientWidth,
         headerOverflow: el.querySelector('header').scrollWidth - el.querySelector('header').clientWidth,
       }))
       assert.ok(bounds.overflow < 3 && bounds.headerOverflow < 3, room + ' ' + width + ' ' + JSON.stringify(bounds))
-      if (width === 390 && room === 'felt') {
-        assert.ok((await page.locator('[data-reference-item]').first().boundingBox()).width > 220)
-        assert.ok((await page.getByLabel('创作设置', { exact: true }).boundingBox()).width > 260)
-      }
       if (width === 390 || width === 1280) await capture(room + '-' + width)
     }
   }
   assert.deepEqual(errors, [])
-  const result = { version: PLUGIN_VERSION, generation: calls.length, counts: f.counts, rooms: 3, sharedModel: saved.model, widths, pageErrors: errors, mock: true }
+  const result = { version: PLUGIN_VERSION, generation: calls.length, counts: f.counts, rooms: 4, sharedModel: saved.model, widths, pageErrors: errors, mock: true }
   await writeFile(join(out, '界面联测.json'), JSON.stringify(result, null, 2))
   console.log(JSON.stringify(result))
 } catch (error) {

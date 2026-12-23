@@ -1,21 +1,27 @@
 import type { ReorderOptions } from '../etsy/reorder/layout.ts'
 import { useEffect, useRef, useState } from 'react'
 import type { GenerateRequest } from '../protocol.ts'
+import type { CharmSettings } from '../etsy/charm/options.ts'
 import type { HoopSettings } from '../etsy/hoop/options.ts'
 import type { GenerationMetadata } from '../metadata/generated.ts'
-import { ETSY_API, type EtsyProduct } from '../etsy/types.ts'
-import { etsyCall } from './etsy-api.ts'
+import { ETSY_API, type CreationGroup, type EtsyProduct } from '../etsy/types.ts'
+import type { AuxiliaryWorkroomId, WorkroomId } from '../studios/registry.ts'
+import { clearLocalName, readLocalNames, withLocalName, writeLocalName } from './creation-names.ts'
+import { etsyCall, EtsyRouteError } from './etsy-api.ts'
 import { downloadImages } from './metadata-download.ts'
 
-export type Workroom = 'felt' | 'hoop' | 'reorder'
-type CreativeKind = Exclude<Workroom, 'felt'>
+export type Workroom = WorkroomId
+type CreativeKind = AuxiliaryWorkroomId
 interface HoopInput { settings: HoopSettings; subject?: string; craft?: string; reviseInstruction?: string }
+interface CharmInput { settings: CharmSettings; subject: string; craft?: string; reviseInstruction?: string }
 interface ReorderInput { subject: string; ratio: string; layout?: ReorderOptions; batchCount?: number }
 export interface StudioRecord {
   id: string
   title: string
   createdAt: number
+  groupId?: string
   settings?: HoopSettings
+  charmSettings?: CharmSettings
   subject?: string
   craft?: string
   images: Array<{ url: string; metadata?: GenerationMetadata }>
@@ -31,6 +37,7 @@ interface StudioProps<Input> {
   downloadBatch?: (items: Array<{ url: string; name: string }>) => Promise<void>
 }
 export type CreativeStudioProps = StudioProps<HoopInput> & { openRecord?: { id: string } }
+export type CharmStudioProps = StudioProps<CharmInput> & { openRecord?: { id: string } }
 export type ReorderStudioProps = StudioProps<ReorderInput> & { openRecord?: { id: string } }
 
 export const studioAsset = (id: string, file: string): string =>
@@ -43,10 +50,16 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
   const pending = product.images.some(item => ['queued', 'running'].includes(item.generation.status))
   const images = product.images.flatMap(item => item.files.map(file => ({ url: studioAsset(product.id, file), metadata: item.metadata })))
   return {
-    id: product.id, title: product.displayName || product.facts.name, createdAt: product.createdAt,
+    id: product.id, title: product.displayName?.trim() || product.facts.name, createdAt: product.createdAt,
+    groupId: product.groupId,
     settings: job?.kind === 'hoop' ? job.settings : undefined,
+    charmSettings: job?.kind === 'charm' ? job.settings : undefined,
     subject: job?.kind === 'reorder' || job?.hasSubject ? ref(0) : undefined,
-    craft: job?.kind === 'hoop' && job.hasCraft ? ref(job.hasSubject ? 1 : 0) : undefined,
+    craft: job?.kind === 'hoop' && job.hasCraft
+      ? ref(job.hasSubject ? 1 : 0)
+      : job?.kind === 'charm' && job.hasDetail
+        ? ref(1)
+        : undefined,
     images, pending, error: [...new Set([...errors, ...product.errors])].join(' · ') || (product.cancelled ? '任务已停止' : undefined),
   }
 }
@@ -55,11 +68,23 @@ const download = (url: string, name: string): Promise<void> => downloadImages([{
 const downloadBatch = (items: Array<{ url: string; name: string }>): Promise<void> => downloadImages(items)
 const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
 
+type CreativeInput<K extends CreativeKind> = K extends 'hoop' ? HoopInput : K extends 'charm' ? CharmInput : ReorderInput
+
 /** 只有提交动作会创建任务。重开页面、切换工作台、短时断线只回读档案。 */
-export function useCreativeStudio<K extends CreativeKind>(kind: K, active: boolean, request: GenerateRequest, blocked: boolean, issue: string) {
+export function useCreativeStudio<K extends CreativeKind>(
+  kind: K,
+  active: boolean,
+  request: GenerateRequest,
+  blocked: boolean,
+  issue: string,
+  onCreated?: (id: string) => void,
+) {
   const [history, setHistory] = useState<StudioRecord[]>([])
+  const [groups, setGroups] = useState<CreationGroup[]>([])
+  const [nameNotice, setNameNotice] = useState('')
   const [submitting, setSubmitting] = useState(false), [warning, setWarning] = useState('')
-  const locked = useRef(false), mounted = useRef(true), epoch = useRef(0)
+  const locked = useRef(false), mounted = useRef(true), epoch = useRef(0), namesSynced = useRef(false)
+  const onCreatedRef = useRef(onCreated); onCreatedRef.current = onCreated
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
   const accept = (record: StudioRecord): void => {
     epoch.current++
@@ -71,10 +96,25 @@ export function useCreativeStudio<K extends CreativeKind>(kind: K, active: boole
     const sync = async (): Promise<void> => {
       const before = epoch.current
       try {
-        const list = await etsyCall<EtsyProduct[]>('creative-list', { kind })
+        const localNames = readLocalNames()
+        const [rawList, rawGroups] = await Promise.all([
+          etsyCall<EtsyProduct[]>('creative-list', { kind }),
+          etsyCall<CreationGroup[]>('groups', { scope: kind }).catch(() => undefined),
+        ])
         if (stopped || before !== epoch.current || locked.current) return
-        const next = list.map(studioRecord)
+        const next = rawList.map(item => studioRecord(withLocalName(item, localNames)))
         setHistory(next); setWarning('')
+        if (Array.isArray(rawGroups)) setGroups(rawGroups)
+        if (!namesSynced.current) {
+          namesSynced.current = true
+          if (Object.keys(localNames).length) void (async () => {
+            for (const [projectId, name] of Object.entries(localNames)) {
+              if (!rawList.some(item => item.id === projectId)) continue
+              try { await etsyCall('rename', { id: projectId, name }); clearLocalName(projectId); setNameNotice('') }
+              catch { /* 旧路由仍未重启，继续保留本机名称 */ }
+            }
+          })()
+        }
         if (next.some(item => item.pending)) timer = setTimeout(sync, 1500)
       } catch (error) {
         if (!stopped) { setWarning(error instanceof Error ? error.message : '历史记录读取失败'); timer = setTimeout(sync, 5000) }
@@ -83,7 +123,7 @@ export function useCreativeStudio<K extends CreativeKind>(kind: K, active: boole
     void sync()
     return () => { stopped = true; clearTimeout(timer) }
   }, [active, submitting, kind])
-  const generate = async (input: K extends 'hoop' ? HoopInput : ReorderInput): Promise<StudioRecord> => {
+  const generate = async (input: CreativeInput<K>): Promise<StudioRecord> => {
     if (blocked) throw new Error('模型设置正在保存，请稍候')
     if (issue) throw new Error(issue)
     if (locked.current || history.some(item => item.pending)) throw new Error('当前工作台还有一项任务进行中')
@@ -102,11 +142,12 @@ export function useCreativeStudio<K extends CreativeKind>(kind: K, active: boole
       }
       let record = studioRecord(product), failures = 0
       accept(record)
+      onCreatedRef.current?.(record.id)
       while (record.pending && mounted.current) {
         await delay(1200)
         if (!mounted.current) break
         try {
-          record = studioRecord(await etsyCall<EtsyProduct>('get', { id: product.id }))
+          record = studioRecord(withLocalName(await etsyCall<EtsyProduct>('get', { id: product.id })))
           failures = 0; accept(record)
         } catch {
           if (++failures >= 4) throw new Error('暂时无法读取任务进度。恢复连接后请查看历史，已提交的任务不会重发。')
@@ -121,10 +162,50 @@ export function useCreativeStudio<K extends CreativeKind>(kind: K, active: boole
   }
   const change = async (action: 'cancel' | 'delete', id: string): Promise<void> => {
     if (!history.some(item => item.id === id)) return
-    if (action === 'cancel') { accept(studioRecord(await etsyCall<EtsyProduct>('cancel', { id }))); return }
+    if (action === 'cancel') { accept(studioRecord(withLocalName(await etsyCall<EtsyProduct>('cancel', { id })))); return }
     await etsyCall('delete', { id })
+    clearLocalName(id)
     epoch.current++
     setHistory(list => list.filter(item => item.id !== id))
   }
-  return { active, change, busy: blocked || submitting || history.some(item => item.pending), history, download, downloadBatch, generate, warning }
+  const rename = async (id: string, name: string): Promise<void> => {
+    try {
+      const next = await etsyCall<EtsyProduct>('rename', { id, name })
+      clearLocalName(id)
+      accept(studioRecord(next))
+      setNameNotice('')
+    } catch (caught) {
+      if (!(caught instanceof EtsyRouteError)) throw caught
+      writeLocalName(id, name)
+      epoch.current++
+      setHistory(list => list.map(item => item.id === id ? { ...item, title: name } : item))
+      setNameNotice('名称已在本机生效；完全重启宿主后会自动同步到创作档案。')
+    }
+  }
+  const createGroup = async (name: string): Promise<CreationGroup[]> => {
+    const next = await etsyCall<CreationGroup[]>('create-group', { name, scope: kind })
+    setGroups(next)
+    return next
+  }
+  const renameGroup = async (groupId: string, name: string): Promise<CreationGroup[]> => {
+    const next = await etsyCall<CreationGroup[]>('rename-group', { groupId, name, scope: kind })
+    setGroups(next)
+    return next
+  }
+  const deleteGroup = async (groupId: string): Promise<CreationGroup[]> => {
+    const next = await etsyCall<CreationGroup[]>('delete-group', { groupId, scope: kind })
+    setGroups(next)
+    epoch.current++
+    setHistory(list => list.map(item => item.groupId === groupId ? { ...item, groupId: undefined } : item))
+    return next
+  }
+  const moveGroup = async (id: string, groupId: string): Promise<void> => {
+    const next = await etsyCall<EtsyProduct>('move-group', { id, groupId })
+    accept(studioRecord(withLocalName(next)))
+  }
+  return {
+    active, change, rename, groups, nameNotice, createGroup, renameGroup, deleteGroup, moveGroup,
+    busy: blocked || submitting || history.some(item => item.pending),
+    history, download, downloadBatch, generate, warning,
+  }
 }

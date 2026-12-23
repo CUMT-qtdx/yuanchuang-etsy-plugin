@@ -57,8 +57,8 @@ try {
   for (const name of ['原封不动','小幅调整','适度改款','大胆创作']) {
     await page.getByRole('radio',{name:new RegExp(name)}).click()
     assert.equal(await slider.getAttribute('min'),'1')
-    assert.equal(await slider.getAttribute('max'),'8')
-    await slider.focus();await slider.press('End');assert.equal(await slider.inputValue(),'8')
+    assert.equal(await slider.getAttribute('max'),'4')
+    await slider.focus();await slider.press('End');assert.equal(await slider.inputValue(),'4')
     await slider.press('Home');assert.equal(await slider.inputValue(),'1')
   }
   await page.getByRole('radio',{name:'原封不动',exact:true}).click()

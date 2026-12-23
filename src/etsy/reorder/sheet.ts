@@ -1,5 +1,10 @@
 import { MAX_PRODUCT_IMAGE_BYTES } from '../../image-limits.ts'
-import { detectGrid, planTiles, type Grid, type GridDetection, type Tile } from './grid.ts'
+import {
+  detectGrid, detectStickerRows, planTiles, shuffleSlotOrder,
+  type Grid, type GridDetection, type RowSheetDetection, type Tile,
+} from './grid.ts'
+
+export type AutoReorderMode = 'grid' | 'rows' | 'ai'
 
 export interface ReorderSheet {
   file: File
@@ -7,13 +12,17 @@ export interface ReorderSheet {
   image: HTMLImageElement
   raster: ImageData
   initial: GridDetection
+  rowSheet: RowSheetDetection
+  autoMode: AutoReorderMode
   width: number
   height: number
 }
 
 export interface SortedSheet {
   url: string
-  tiles: Tile[]
+  tiles?: Tile[]
+  order?: number[]
+  count: number
 }
 
 const ratios = ['1:1', '3:4', '4:3', '4:5', '5:4', '2:3', '3:2', '16:9', '9:16', '21:9']
@@ -64,7 +73,11 @@ export async function openSheet(file: File): Promise<ReorderSheet> {
     const { canvas } = ctx
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
     const raster = ctx.getImageData(0, 0, canvas.width, canvas.height)
-    return { file, image, url, width, height, raster, initial: detectGrid(raster) }
+    const initial = detectGrid(raster)
+    const rowSheet = detectStickerRows(raster)
+    const irregularRows = rowSheet.confident && (new Set(rowSheet.rowCounts).size > 1 || !initial.confident || rowSheet.slots.length > (initial.x.length + 1) * (initial.y.length + 1))
+    const autoMode: AutoReorderMode = irregularRows ? 'rows' : initial.confident ? 'grid' : rowSheet.confident ? 'rows' : 'ai'
+    return { file, image, url, width, height, raster, initial, rowSheet, autoMode }
   } catch (error) {
     URL.revokeObjectURL(url)
     throw error
@@ -87,7 +100,46 @@ export async function sortSheet(sheet: ReorderSheet, grid: Grid, previous?: Tile
       context.drawImage(image, tile.sx, tile.sy, tile.width, tile.height, tile.dx, tile.dy, tile.width, tile.height)
     }
     const bytes = await png(context.canvas)
-    return { url: URL.createObjectURL(bytes), tiles }
+    return { url: URL.createObjectURL(bytes), tiles, count: tiles.length }
+  } finally {
+    context.canvas.width = 0
+    context.canvas.height = 0
+  }
+}
+
+/** 针对每行张数不等的整齐平铺图（如 50 张 7-7-7-8-7-7-7），逐张无损切块并随机打乱重排。 */
+export async function sortRowSheet(sheet: ReorderSheet, previousOrder?: number[]): Promise<SortedSheet> {
+  const { width, height, image, rowSheet } = sheet
+  if (!rowSheet.confident || rowSheet.slots.length < 2) throw new Error('未能识别独立平铺贴纸，请切换为 AI 重排。')
+  const slots = rowSheet.slots
+  const order = shuffleSlotOrder(slots.length, previousOrder)
+  const context = surface(width, height)
+  try {
+    const [r, g, b, a] = rowSheet.bg
+    if (a > 12) {
+      context.fillStyle = `rgba(${r}, ${g}, ${b}, ${(a / 255).toFixed(3)})`
+      context.fillRect(0, 0, width, height)
+    }
+    context.imageSmoothingEnabled = true
+    context.imageSmoothingQuality = 'high'
+    for (let targetIdx = 0; targetIdx < slots.length; targetIdx++) {
+      const dst = slots[targetIdx]
+      const src = slots[order[targetIdx]]
+      const sx = Math.round(src.x * width)
+      const sy = Math.round(src.y * height)
+      const sw = Math.max(1, Math.round(src.width * width))
+      const sh = Math.max(1, Math.round(src.height * height))
+      const maxW = Math.max(1, Math.round(dst.cellWidth * width))
+      const maxH = Math.max(1, Math.round(dst.cellHeight * height))
+      const scale = Math.min(1, maxW / sw, maxH / sh)
+      const rw = Math.max(1, Math.round(sw * scale))
+      const rh = Math.max(1, Math.round(sh * scale))
+      const rx = Math.max(0, Math.min(width - rw, Math.round(dst.cx * width - rw / 2)))
+      const ry = Math.max(0, Math.min(height - rh, Math.round(dst.cy * height - rh / 2)))
+      context.drawImage(image, sx, sy, sw, sh, rx, ry, rw, rh)
+    }
+    const bytes = await png(context.canvas)
+    return { url: URL.createObjectURL(bytes), order, count: slots.length }
   } finally {
     context.canvas.width = 0
     context.canvas.height = 0

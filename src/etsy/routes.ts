@@ -1,4 +1,5 @@
 import { creativeStart } from './creative.ts'
+import { isAuxiliaryWorkroom, isWorkroomId, STUDIO_MODULES } from '../studios/registry.ts'
 import { creativityMode } from './design-strategy.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
@@ -38,7 +39,7 @@ export function parseProductStart(body: Record<string, unknown>, generation: Gen
   const key = String(body.requestKey ?? '')
   if (!/^[a-zA-Z0-9-]{8,80}$/.test(key)) throw new Error('无效请求标识')
   const count = Number(body.count), maxCalls = Number(body.maxCalls ?? 24)
-  if (!Number.isInteger(count) || count < 1 || count > 8) throw new Error('每次支持 1 到 8 张商品图片')
+  if (!Number.isInteger(count) || count < 1 || count > 4) throw new Error('每次支持 1 到 4 张商品图片')
   if (!Number.isInteger(maxCalls) || maxCalls < count || maxCalls > 100) throw new Error('调用上限必须为图片数量到 100 之间的整数')
   return { requestKey: key, facts, generation: { ...generation, n: 1 }, count, maxCalls, autoCheck: body.autoCheck !== false }
 }
@@ -66,27 +67,34 @@ export function makeEtsyRoutes(deps: {
     },
   })
   return [
-    action('studio-info', async () => ({ name: '元创 Etsy Studio 2', version: PLUGIN_VERSION, materialPolicy: 'needle_felt_v2_0', studios: ['felt', 'hoop', 'reorder'], localPreview: LOCAL_STUDIO_PREVIEW })),
+    action('studio-info', async () => ({
+      name: '元创 Etsy Studio 2',
+      version: PLUGIN_VERSION,
+      materialPolicy: 'needle_felt_v2_0',
+      studios: STUDIO_MODULES.map(item => item.id),
+      studioModules: STUDIO_MODULES.map(({ id, label, moduleVersion, ruleVersion }) => ({ id, label, moduleVersion, ruleVersion })),
+      localPreview: LOCAL_STUDIO_PREVIEW,
+    })),
     action('models', async () => deps.hostStatus?.() ?? { available: false, message: '当前宿主未提供默认模型桥接' }),
     action('model-choices', async () => { if (!deps.modelControls) throw new Error('当前宿主未提供模型选择设置'); return deps.modelControls.read() }),
     action('save-model-choices', async body => { if (!deps.modelControls) throw new Error('当前宿主未提供模型选择设置'); return deps.modelControls.save(body) }),
     action('list', async () => workflow.list('products')),
     action('creative-start', async body => workflow.start(creativeStart(body, deps.normalize))),
     action('creative-list', async body => {
-      if (body.kind !== 'hoop' && body.kind !== 'reorder') throw new Error('请选择工作台')
+      if (!isAuxiliaryWorkroom(body.kind)) throw new Error('请选择工作台')
       return workflow.list(body.kind)
     }),
     action('get', async body => workflow.get(String(body.id))),
     action('delete', async body => workflow.remove(String(body.id))),
     action('rename', async body => workflow.rename(String(body.id), typeof body.name === 'string' ? body.name : '')),
-    action('groups', async () => workflow.listGroups()),
-    action('create-group', async body => workflow.createGroup(typeof body.name === 'string' ? body.name : '')),
-    action('rename-group', async body => workflow.renameGroup(String(body.groupId ?? ''), typeof body.name === 'string' ? body.name : '')),
-    action('delete-group', async body => workflow.deleteGroup(String(body.groupId ?? ''))),
+    action('groups', async body => workflow.listGroups(isWorkroomId(body.scope) ? body.scope : 'felt')),
+    action('create-group', async body => workflow.createGroup(typeof body.name === 'string' ? body.name : '', isWorkroomId(body.scope) ? body.scope : 'felt')),
+    action('rename-group', async body => workflow.renameGroup(String(body.groupId ?? ''), typeof body.name === 'string' ? body.name : '', isWorkroomId(body.scope) ? body.scope : undefined)),
+    action('delete-group', async body => workflow.deleteGroup(String(body.groupId ?? ''), isWorkroomId(body.scope) ? body.scope : undefined)),
     action('move-group', async body => workflow.moveToGroup(String(body.id ?? ''), typeof body.groupId === 'string' ? body.groupId : '')),
     action('reference', async body => {
       const count = Number(body.count ?? 4), copyTiming = body.copyTiming === 'selected' ? 'selected' : 'all'
-      if (!Number.isInteger(count) || count < 1 || count > 8) throw new Error('生成数量请选择 1 到 8 张')
+      if (!Number.isInteger(count) || count < 1 || count > 4) throw new Error('生成数量请选择 1 到 4 张')
       const minimum = 1 + count * (1 + (body.autoCheck === false ? 0 : 1) + (copyTiming === 'all' ? 1 : 0))
       if (Number(body.maxCalls ?? 24) < minimum) throw new Error(`当前设置至少需要 ${minimum} 次调用额度`)
       const suppliedReferences = Array.isArray(body.references) ? body.references : [{ dataUrl: body.image, role: 'subject', note: '' }]

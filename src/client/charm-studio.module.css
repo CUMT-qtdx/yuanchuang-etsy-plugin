@@ -1,0 +1,188 @@
+.studio {
+  --c-paper: var(--dsw-alias-bg-layer-1, #fff);
+  --c-ink: var(--dsw-alias-label-primary, #253b34);
+  --c-muted: var(--dsw-alias-label-secondary, #697972);
+  --c-line: color-mix(in srgb, var(--c-ink) 14%, var(--c-paper));
+  --c-subtle: color-mix(in srgb, #779981 7%, var(--c-paper));
+  --c-solid: #216557;
+  --c-accent: color-mix(in srgb, #268371 70%, var(--c-ink));
+  --c-picked: color-mix(in srgb, #52937b 12%, var(--c-paper));
+  --c-padding: clamp(13px, 1.45cqi, 20px);
+  width: 100%; min-width: 0; max-width: 1490px; margin: 0 auto; box-sizing: border-box;
+  container: charm / inline-size; color: var(--c-ink);
+  font: 13px/1.5 "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif; text-align: left;
+}
+.studio *, .studio *::before, .studio *::after {box-sizing: border-box}
+.studio [hidden] {display: none !important}
+.studio button, .studio select, .studio textarea, .studio input:not([type=range]) {
+  min-width: 0; min-height: 0; max-width: 100%; margin: 0; line-height: inherit; font: inherit; color: inherit;
+  border: 1px solid var(--c-line); border-radius: 8px; background: var(--c-paper); box-shadow: none;
+}
+.studio button, .studio select {cursor: pointer}
+.studio button {display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding: 7px 10px; transition: background-color .15s, border-color .15s}
+.studio button:hover:not(:disabled) {border-color: var(--c-accent); background: var(--c-subtle)}
+.studio button:disabled {opacity: .52; cursor: default}
+.studio :is(button,select,input,textarea):focus-visible {outline: 2px solid #429985; outline-offset: 2px}
+.studio :is(input:not([type=range]),textarea) {width: 100%; padding: 8px 10px}
+.studio :is(input,textarea)::placeholder {color: var(--c-muted); opacity: .83}
+.studio textarea {display: block; resize: vertical; min-height: 54px}
+.studio small {font-size: 12px; font-weight: 400; color: var(--c-muted)}
+.studio :is(h3,p) {margin: 0}
+.studio fieldset {margin: 0; padding: 0; min-width: 0; border: 0}
+.studio fieldset.form {border: 1px solid var(--c-line)}
+.studio svg {flex-shrink: 0; display: block}
+
+.layout {display: grid; grid-template-columns: minmax(375px, .96fr) minmax(0, 1.04fr); align-items: start; gap: clamp(12px, 1.5cqi, 20px)}
+.form, .stage, .reviseCard, .generateDock {min-width: 0; border: 1px solid var(--c-line); border-radius: 15px; background: var(--c-paper); box-shadow: 0 2px 6px #2a3d3105}
+.section, .stage, .reviseCard, .generateDock {padding: var(--c-padding)}
+.section + .section {border-top: 1px solid var(--c-line)}
+.heading, .heading h3, .label, .resultBar, .resultBtns, .stageActions, .metaLine {display: flex; align-items: center; gap: 8px; min-width: 0}
+.heading, .label, .metaLine {justify-content: space-between}
+.heading {margin-bottom: 12px}
+.heading h3 {font-size: 15px; font-weight: 650; white-space: nowrap}
+.heading h3 svg {color: var(--c-accent)}
+.studio .textButton {padding: 3px 4px; border: 0; background: none; font-size: 12px; color: var(--c-muted); white-space: nowrap}
+.studio .textButton:hover:not(:disabled) {background: none; color: var(--c-accent)}
+
+.pair {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px}
+.slot {position: relative; min-width: 0}
+.studio .upload {display: flex; min-height: 84px; width: 100%; height: 100%; padding: 9px 10px; gap: 10px; background: var(--c-subtle); border: 1.5px dashed color-mix(in srgb, var(--c-accent) 39%, var(--c-line)); border-radius: 10px}
+.upload > svg {color: var(--c-accent)}
+.upload img {border-radius: 6px; max-width: 46%; height: 64px; object-fit: contain}
+.upload > span {min-width: 0; text-align: left}
+.upload strong, .upload small {display: block; overflow-wrap: anywhere}
+.upload strong small {display: inline}
+.upload small {font-size: 11px; margin-top: 3px}
+.slot[data-drag=true] .upload, .slot .upload:hover:not(:disabled) {background: var(--c-picked); border-color: var(--c-accent)}
+.studio .remove {
+  position: absolute; top: -6px; right: -6px; width: 22px; height: 22px; padding: 0;
+  background: #243e36; color: #fff; border-radius: 50%; border: 2px solid var(--c-paper);
+  box-shadow: 0 2px 5px #00000028; z-index: 2;
+}
+.studio .remove:hover:not(:disabled) {background: #b93c32; border-color: var(--c-paper); color: #fff}
+.note, .hint {display: block; margin-top: 8px}
+
+/* 6 种挂饰场景卡 */
+.sceneGrid {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px}
+.studio .sceneCard {
+  position: relative; min-width: 0; padding: 5px; flex-direction: column; align-items: stretch; gap: 6px;
+  border-radius: 11px; text-align: left; overflow: hidden;
+}
+.studio .sceneCard[aria-pressed=true] {
+  border-color: var(--c-accent); box-shadow: 0 0 0 1px var(--c-accent) inset;
+  background: var(--c-picked);
+}
+.swatch {
+  position: relative; display: block; width: 100%; height: 48px; border-radius: 7px; overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--c-ink) 8%, transparent);
+}
+.sceneTag {
+  position: absolute; left: 6px; bottom: 5px; padding: 1px 6px; border-radius: 999px;
+  background: #1d2c28b8; color: #fff; font-size: 10px; font-weight: 600; backdrop-filter: blur(2px);
+}
+.swatch[data-charm-scene=bag-black] {
+  background: radial-gradient(circle at 22% 90%, #1c1d20 0 46%, transparent 48%), linear-gradient(125deg, #f3efe7, #e4ddd1 55%, #d6cfc3);
+}
+.swatch[data-charm-scene=hand-hold] {
+  background: radial-gradient(ellipse 22% 38% at 50% 0%, #dfb8a2 0 70%, transparent 74%), linear-gradient(180deg, #f7f6f3, #eaebe8);
+}
+.swatch[data-charm-scene=bag-canvas] {
+  background: radial-gradient(circle at 20% 92%, #4c5056 0 50%, transparent 52%), linear-gradient(125deg, #f3e6d6, #e6d5c3);
+}
+.swatch[data-charm-scene=bag-cream] {
+  background: radial-gradient(circle at 22% 92%, #e9dfd0 0 48%, transparent 50%), linear-gradient(125deg, #fbfaf7, #efeae2);
+}
+.swatch[data-charm-scene=white-flat] {
+  background: radial-gradient(circle at 55% 52%, #e7eef2 0 22%, transparent 28%), linear-gradient(135deg, #ffffff, #f3f3f0);
+}
+.swatch[data-charm-scene=plate-flat] {
+  background: radial-gradient(circle at 50% 52%, #ffffff 0 36%, #e7e5df 38%, transparent 40%), linear-gradient(135deg, #8b684e, #5f4533);
+}
+.sceneText {display: grid; gap: 1px; padding: 0 3px 2px}
+.sceneText strong {font-size: 12.5px; font-weight: 650; color: var(--c-ink)}
+.sceneCard[aria-pressed=true] .sceneText strong {color: var(--c-accent)}
+.sceneText small {font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+.tick {
+  position: absolute; top: 9px; right: 9px; display: grid; place-items: center;
+  width: 18px; height: 18px; border: 1px solid #fff9; border-radius: 50%;
+  background: var(--c-solid); color: #fff; box-shadow: 0 1px 3px #242c2833;
+}
+
+.subBlock {margin-top: 14px; display: grid; gap: 7px}
+.label strong {display: inline-flex; align-items: center; gap: 5px; font-size: 13px}
+.label span {font-size: 11.5px; color: var(--c-muted)}
+.choice {display: flex; align-items: stretch; min-width: 0; padding: 3px; gap: 3px; background: var(--c-subtle); border-radius: 9px}
+.choice button {flex: 1; padding: 6px 6px; white-space: nowrap; color: var(--c-muted); background: transparent; border: 1px solid transparent; border-radius: 6px}
+.choice button[aria-pressed=true], .choice button[aria-pressed=true]:hover:not(:disabled) {
+  border-color: var(--c-line); box-shadow: 0 1px 3px #243d3210; background: var(--c-paper); color: var(--c-accent); font-weight: 600;
+}
+.notesField {display: grid; gap: 6px; margin-top: 13px; font-size: 12.5px; font-weight: 600}
+.notesField textarea {font-weight: 400; font-size: 12.5px}
+
+/* 右侧舞台 + 局部精修 + 生成滑块 */
+.side {min-width: 0; position: sticky; top: 12px; display: grid; gap: 12px}
+.stageActions {gap: 6px; flex-wrap: wrap; justify-content: flex-end}
+.studio .chipButton {padding: 3px 9px; font-size: 12px; border-radius: 999px; background: var(--c-subtle); color: var(--c-ink)}
+.studio .chipButton[aria-pressed=true] {background: var(--c-solid); color: #fff; border-color: var(--c-solid)}
+.placeholder, .studio .result {
+  display: grid; place-items: center; position: relative; width: 100%;
+  height: clamp(310px, min(46vh, 46cqi), 520px); border-radius: 11px; border: 0; overflow: hidden;
+}
+.placeholder {
+  background: radial-gradient(var(--c-line) .65px, transparent .75px) 0 0 / 13px 13px, var(--c-subtle);
+  padding: 20px; text-align: center; align-content: center; gap: 10px;
+}
+.placeholder > svg {color: var(--c-accent)}
+.placeholder strong {font-size: 14.5px; color: var(--c-ink)}
+.placeholder span {max-width: 390px; font-size: 12.5px; color: var(--c-muted); line-height: 1.65}
+.previewRef {max-width: 170px; max-height: 170px; border-radius: 10px; border: 1px solid var(--c-line); background: #fff; object-fit: contain; padding: 6px; box-shadow: 0 6px 16px #183a3016}
+.pills {display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 4px}
+.pills span {padding: 3px 9px; border-radius: 999px; background: var(--c-paper); border: 1px solid var(--c-line); font-size: 11.5px; color: var(--c-muted)}
+.studio .result {padding: 0; cursor: zoom-in; background: var(--c-subtle)}
+.studio .result img {position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain}
+.compareBadge {position: absolute; top: 10px; left: 10px; padding: 3px 9px; border-radius: 999px; background: #1e342ecc; color: #fff; font-size: 11px; font-weight: 600; pointer-events: none}
+
+.resultFooter {margin-top: 11px; display: grid; gap: 8px}
+.resultBar {justify-content: space-between; flex-wrap: wrap}
+.thumbs {display: flex; gap: 6px; min-width: 0; overflow-x: auto}
+.studio .thumbs button {width: 46px; height: 46px; padding: 2px; flex-shrink: 0; border-radius: 8px; overflow: hidden}
+.studio .thumbs button[aria-pressed=true] {border-color: var(--c-accent); box-shadow: 0 0 0 1px var(--c-accent)}
+.thumbs img {width: 100%; height: 100%; object-fit: cover; border-radius: 5px}
+.resultBtns {gap: 6px; margin-left: auto; flex-wrap: wrap}
+.studio .ghostBtn {height: 32px; padding: 0 10px; font-size: 12px; background: var(--c-subtle)}
+.studio .download {height: 32px; padding: 0 12px; font-size: 12px; background: var(--c-solid); border-color: var(--c-solid); color: #fff; font-weight: 600}
+.studio .download:hover:not(:disabled) {background: #184f44; border-color: #184f44; color: #fff}
+.metaLine {flex-wrap: wrap; padding-top: 2px}
+
+.reviseCard .heading {margin-bottom: 8px}
+.quickChips {display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 9px}
+.studio .quickChips button {padding: 3px 9px; font-size: 11.5px; border-radius: 999px; background: var(--c-subtle); color: var(--c-muted); border-color: transparent}
+.studio .quickChips button:hover:not(:disabled) {background: var(--c-picked); color: var(--c-accent); border-color: var(--c-accent)}
+.reviseRow {display: flex; gap: 8px; align-items: stretch}
+.reviseRow input {flex: 1; height: 36px; font-size: 12.5px}
+.studio .reviseBtn {height: 36px; padding: 0 14px; font-size: 12.5px; font-weight: 600; white-space: nowrap; background: var(--c-picked); color: var(--c-accent); border-color: color-mix(in srgb, var(--c-accent) 45%, var(--c-line))}
+.studio .reviseBtn:hover:not(:disabled) {background: var(--c-solid); color: #fff; border-color: var(--c-solid)}
+
+.generateDock {display: grid; gap: 10px}
+.countSlider {display: grid; gap: 6px; font-size: 13px; font-weight: 600}
+.countSlider > span:first-child {display: flex; align-items: center; justify-content: space-between}
+.countSlider strong {color: var(--c-accent); font-size: 14px; font-variant-numeric: tabular-nums}
+.countSlider input[type=range] {width: 100%; margin: 0; accent-color: var(--c-solid); cursor: pointer}
+.sliderTicks {display: flex; justify-content: space-between; margin-top: -2px}
+.studio .primary {width: 100%; height: 43px; border: 0; border-radius: 10px; background: var(--c-solid); color: #fff; font-size: 14px; font-weight: 650; box-shadow: 0 3px 9px #184e4320}
+.studio .primary:hover:not(:disabled) {background: #184f44}
+.generateDock .hint {text-align: center; margin-top: 0}
+.alert {padding: 9px 11px; border-radius: 9px; background: color-mix(in srgb, #b74832 8%, var(--c-paper)); border: 1px solid color-mix(in srgb, #b74832 30%, var(--c-paper)); color: color-mix(in srgb, #b5432e 82%, var(--c-ink)); font-size: 12px; overflow-wrap: anywhere}
+.spin {animation: charmSpin .9s linear infinite}
+@keyframes charmSpin {to {transform: rotate(360deg)}}
+
+@container charm (max-width: 855px) {
+  .layout {grid-template-columns: minmax(0, 1fr)}
+  .side {position: static}
+}
+@container charm (max-width: 475px) {
+  .pair, .sceneGrid {grid-template-columns: minmax(0, 1fr)}
+  .reviseRow {flex-direction: column}
+  .placeholder, .studio .result {height: clamp(250px, 78cqi, 360px)}
+}
+@media (prefers-reduced-motion: reduce) {.spin {animation: none}}

@@ -43,3 +43,8 @@ export { compositionTarget, targetCompositionBlock } from '../src/etsy/felt/phot
 export { createCompositionGuide } from '../src/etsy/felt/composition-guide.ts'
 export { jsonPayload } from '../src/prompt-enhancer.ts'
 export { isOrnamentContext, ORNAMENT_CRAFT_V1, ORNAMENT_NEGATIVE_V1, ORNAMENT_MODULE } from '../src/etsy/felt/ornament-v1.ts'
+export { CHARM_RULES_VERSION, charmScenes, charmLightings, defaultCharmSettings, normalizeCharmSettings, charmMaterials, charmTitle, charmPrompt, charmRevisePrompt } from '../src/etsy/charm/options.ts'
+export { detectGrid, detectStickerRows, shuffleSlotOrder } from '../src/etsy/reorder/grid.ts'
+export { reorderOptions, reorderPrompt } from '../src/etsy/reorder/prompt.ts'
+export { STUDIO_MODULES, studioModuleMeta, isWorkroomId, isAuxiliaryWorkroom } from '../src/studios/registry.ts'
+export { hoopPrompt, hoopRevisePrompt, hoopBows, hoopMaterials } from '../src/etsy/hoop/options.ts'

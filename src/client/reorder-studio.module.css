@@ -4,7 +4,7 @@
   --r-muted: var(--dsw-alias-label-secondary, #64746d);
   --r-stroke: color-mix(in srgb, var(--r-ink) 14%, var(--r-paper));
   --r-light: color-mix(in srgb, #779981 8%, var(--r-paper));
-  --r-picked: color-mix(in srgb, #52937b 12%, var(--r-paper));
+  --r-picked: color-mix(in srgb, #52937b 13%, var(--r-paper));
   --r-green: color-mix(in srgb, #27806b 76%, var(--r-ink));
   --r-solid: #216557;
   position: relative;
@@ -35,21 +35,21 @@
   transition: background-color .15s ease, border-color .15s ease;
 }
 .studio button, .studio select {cursor: pointer}
-.studio button {display: inline-flex; justify-content: center; align-items: center; gap: 6px; padding: 7px 12px; font-weight: 550; white-space: nowrap}
+.studio button {display: inline-flex; justify-content: center; align-items: center; gap: 5px; padding: 6px 11px; font-weight: 550; white-space: nowrap}
 .studio button:hover:not(:disabled), .studio select:hover:not(:disabled) {background: var(--r-light); border-color: color-mix(in srgb, var(--r-green) 42%, var(--r-stroke))}
 .studio :is(button,select,input):focus-visible {outline: 2px solid #4a9e8c; outline-offset: 2px}
 .studio button:disabled, .studio select:disabled {opacity: .5; cursor: default}
 .studio button.primary {background: var(--r-solid); border-color: var(--r-solid); color: #fff; box-shadow: 0 2px 6px #15433718}
 .studio button.primary:hover:not(:disabled) {background: #184e44; border-color: #184e44}
 .studio button.icon, .studio button.quiet {background: transparent; border-color: transparent; color: var(--r-muted); gap: 4px; padding: 4px 6px; font-size: 12px}
-.studio button.icon {height: 28px; width: 28px; padding: 0; flex-shrink: 0}
+.studio button.icon {height: 27px; width: 27px; padding: 0; flex-shrink: 0}
 .studio button.quiet:hover:not(:disabled), .studio button.icon:hover:not(:disabled) {border-color: transparent; color: var(--r-green); background: var(--r-light)}
 
 .studio[data-dragging=true]::after {
-  content: '松手放入贴纸合图';
+  content: '松手批量添加贴纸图片';
   position: absolute;
   inset: 0;
-  z-index: 4;
+  z-index: 5;
   display: grid;
   place-items: center;
   border: 2px dashed var(--r-green);
@@ -75,7 +75,6 @@
   border: 1.5px dashed color-mix(in srgb, #609780 42%, var(--r-paper));
   background: radial-gradient(ellipse at 50% 40%, var(--r-paper) 10%, transparent 72%), var(--r-light);
 }
-.emptyTop {margin-bottom: 22px}
 .art, .art span, .actions, .localNote {display: flex; align-items: center}
 .art {gap: clamp(10px, 2cqw, 24px); padding-bottom: 24px}
 .art img {
@@ -85,58 +84,64 @@
 }
 .art img:last-child {transform: rotate(5deg)}
 .art span {height: 34px; width: 34px; border-radius: 50%; background: var(--r-light); justify-content: center; color: var(--r-green)}
-.coverArt {padding: 8px; background: #fff; box-shadow: 0 12px 20px -14px #173d3345; border-radius: 13px; transform: rotate(5deg)}
-.coverArt .layoutIcon {width: clamp(86px, 13cqw, 128px); height: auto}
 .empty h2 {font-size: clamp(17px, 2.2cqw, 21px); font-weight: 650; line-height: 1.4}
-.empty p {margin-top: 8px; max-width: 560px; color: var(--r-muted); line-height: 1.75}
+.empty p {margin-top: 8px; max-width: 600px; color: var(--r-muted); line-height: 1.75}
 .actions {gap: 10px; flex-wrap: wrap; justify-content: center; margin: 20px 0 14px}
 .actions button {height: 40px; padding: 0 20px}
 .hint {font-size: 12px; color: var(--r-muted)}
 .hint kbd {background: var(--r-paper); border: 1px solid var(--r-stroke); padding: 1px 5px; border-radius: 5px; font: 11px/1.5 system-ui, sans-serif}
-.localNote {position: absolute; bottom: 18px; gap: 5px; color: var(--r-green); font-size: 12px}
+.localNote {position: absolute; bottom: 18px; gap: 5px; color: var(--r-green); font-size: 12px; padding: 0 12px}
 
-/* 与羊毛毡/绣绷统一的双栏工作台 */
-.layout {display: grid; grid-template-columns: minmax(360px, .92fr) minmax(0, 1.08fr); align-items: start; gap: clamp(12px, 1.5cqi, 20px)}
+/* 双栏批量工作台 */
+.layout {display: grid; grid-template-columns: minmax(360px, .82fr) minmax(0, 1.18fr); align-items: start; gap: clamp(12px, 1.5cqi, 20px)}
 .form, .card {min-width: 0; border: 1px solid var(--r-stroke); border-radius: 15px; background: var(--r-paper); box-shadow: 0 2px 6px #2a3d3105}
 .section {padding: clamp(13px, 1.4cqi, 18px)}
 .section + .section {border-top: 1px solid var(--r-stroke)}
 .heading {display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 11px}
 .heading h3 {display: flex; align-items: center; gap: 7px; font-size: 14.5px; font-weight: 650; white-space: nowrap}
 .heading h3 svg {color: var(--r-green)}
+.headBtns {display: flex; align-items: center; gap: 4px}
+.studio .addBtn {padding: 4px 10px; font-size: 12px; color: var(--r-green); background: var(--r-picked); border-color: color-mix(in srgb, var(--r-green) 35%, var(--r-stroke))}
+.studio .addBtn:hover:not(:disabled) {background: var(--r-solid); color: #fff; border-color: var(--r-solid)}
 
-.modeSwitch {display: inline-flex; border: 1px solid var(--r-stroke); border-radius: 9px; gap: 3px; padding: 2px; background: var(--r-light)}
-.studio .modeSwitch button {border: 0; padding: 5px 12px; border-radius: 7px; font-size: 12.5px; color: var(--r-muted); background: transparent}
-.studio .modeSwitch button[aria-pressed=true] {background: var(--r-solid); color: #fff; box-shadow: 0 1px 3px #16382918}
+/* 左侧已传原图卡片队列（右上角清晰 × 删除） */
+.queueList {display: grid; gap: 9px}
+.queueCard {border: 1px solid var(--r-stroke); border-radius: 11px; padding: 9px; background: color-mix(in srgb, var(--r-light) 45%, var(--r-paper)); display: grid; gap: 9px}
+.queueTop {display: flex; align-items: center; gap: 10px; min-width: 0}
+.thumbWrap {position: relative; width: 70px; height: 70px; flex: none; border-radius: 9px; border: 1px solid var(--r-stroke); background: #fff}
+.thumbWrap img {display: block; width: 100%; height: 100%; object-fit: contain; border-radius: 8px; cursor: zoom-in}
+.orderTag {position: absolute; bottom: 3px; left: 3px; padding: 1px 5px; border-radius: 5px; background: #1d352ecc; color: #fff; font-size: 10.5px; font-weight: 650; line-height: 1.3; pointer-events: none}
+.studio .thumbRemove {
+  position: absolute; top: -7px; right: -7px; width: 22px; height: 22px; padding: 0;
+  border-radius: 50%; border: 2px solid var(--r-paper); background: #263e36; color: #fff;
+  box-shadow: 0 2px 5px #00000028; z-index: 2;
+}
+.studio .thumbRemove:hover:not(:disabled) {background: #b93c32; border-color: var(--r-paper); color: #fff}
+.queueInfo {min-width: 0; flex: 1; display: grid; gap: 4px}
+.queueInfo strong {font-size: 12.5px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
+.queueMeta {display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11.5px; color: var(--r-muted)}
+.modeLocal {padding: 1px 7px; border-radius: 999px; background: var(--r-picked); color: var(--r-green); font-size: 11px; font-weight: 600}
+.modeAi {padding: 1px 7px; border-radius: 999px; background: color-mix(in srgb, #d48a2b 14%, var(--r-paper)); color: color-mix(in srgb, #9b5c12 90%, var(--r-ink)); font-size: 11px; font-weight: 600}
+.queueTools {display: flex; align-items: center; gap: 5px; flex-wrap: wrap}
+.studio .miniBtn {padding: 2px 8px; font-size: 11.5px; border-radius: 6px; color: var(--r-muted); background: var(--r-paper)}
+.studio .miniBtn[aria-pressed=true] {background: var(--r-picked); color: var(--r-green); border-color: var(--r-green)}
 
-/* 左侧原图预览卡 */
-.sourceCard {display: grid; gap: 8px}
-.sourceMeta {display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--r-muted)}
-.sourceMeta strong {color: var(--r-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 0 1 auto; min-width: 0}
-.sourceMeta .dim {font-variant-numeric: tabular-nums; flex-shrink: 0}
-.sourceMeta button.quiet {margin-left: auto; flex-shrink: 0}
+/* 内嵌分格线微调抽屉 */
+.gridDrawer {display: grid; gap: 8px; padding-top: 8px; border-top: 1px dashed var(--r-stroke)}
 .sourceStage {
   position: relative; display: grid; place-items: center; container-type: size;
-  height: clamp(190px, 26vh, 270px); padding: 8px; border-radius: 10px;
+  height: 196px; padding: 8px; border-radius: 9px;
   background: radial-gradient(var(--r-stroke) .6px, transparent .7px) 0 0 / 12px 12px, var(--r-light);
   overflow: hidden;
 }
 .paper {position: relative; user-select: none; box-shadow: 0 2px 7px #15342c0d}
 .paper img {display: block; width: 100%; height: 100%; object-fit: contain; user-select: none}
-.picks {position: absolute; display: grid; inset: 0}
-.studio .picks button {position: relative; min-width: 0; min-height: 0; border: 2px solid transparent; border-radius: 6px; background: transparent; padding: 0}
-.studio .picks button:hover, .studio .picks button[aria-pressed=true] {background: #21655718; border-color: #216557}
-.picks span {background: #216557; color: #fff; position: absolute; bottom: 0; right: 0; padding: 1px 4px; font-size: 10px; border-radius: 4px 0; display: flex; align-items: center; gap: 2px}
-.sourceFoot {display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap}
-.badge {padding: 2px 8px; border-radius: 999px; background: var(--r-picked); color: var(--r-green); font-size: 11.5px; font-weight: 600}
-.gridControls {display: flex; align-items: center; gap: 6px; flex-wrap: wrap; width: 100%; font-size: 12px; color: var(--r-muted)}
-.check {display: inline-flex; align-items: center; gap: 4px; cursor: pointer}
-.check input {width: 14px; height: 14px; accent-color: var(--r-solid); margin: 0}
+.gridControls {display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; color: var(--r-muted)}
 .axisPick {display: inline-flex; align-items: center; gap: 3px}
 .axisPick select {height: 27px; padding: 0 4px; min-width: 44px; font-size: 12px}
-.tip {display: block; line-height: 1.55}
-.uploadBox {width: 100%; min-height: 76px; border: 1.5px dashed var(--r-stroke); background: var(--r-light); color: var(--r-green)}
+.studio .applyGridBtn {margin-left: auto; padding: 4px 10px; font-size: 12px; background: var(--r-solid); border-color: var(--r-solid); color: #fff}
+.studio .applyGridBtn:hover:not(:disabled) {background: #184e44; border-color: #184e44; color: #fff}
 
-/* 分格拖动线 */
 .studio .divider, .studio .divider:hover:not(:disabled) {
   position: absolute; display: block; z-index: 1; padding: 0; background: transparent; margin: 0;
   border: 0; border-radius: 0; user-select: none; touch-action: none; box-shadow: none; outline: none;
@@ -150,91 +155,76 @@
 .divider[data-axis=x]::after {top: -5px; left: calc(50% - 4px)}
 .divider[data-axis=y]::after {left: -5px; top: calc(50% - 4px)}
 
-/* 版式网格与参数 */
-.layoutGrid, .layoutPair {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px}
-.layoutIcon {display: block; width: 32px; height: 32px}
-.studio :is(.layoutGrid, .layoutPair) button {justify-content: flex-start; padding: 7px 10px; font-size: 13px; gap: 9px}
-.studio :is(.layoutGrid, .layoutPair) button[aria-pressed=true] {background: var(--r-picked); border-color: var(--r-green); color: var(--r-green); font-weight: 650}
+.uploadBox {width: 100%; margin-top: 10px; min-height: 44px; border: 1.5px dashed color-mix(in srgb, var(--r-green) 42%, var(--r-stroke)); background: var(--r-light); color: var(--r-green); font-size: 12.5px}
 
-.paramList {display: grid; gap: 11px; margin-top: 12px}
-.paramBlock {display: grid; gap: 6px}
-.paramHead {display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 12.5px}
-.seg {display: flex; padding: 3px; gap: 3px; background: var(--r-light); border-radius: 9px}
-.seg button {flex: 1; padding: 5px 6px; font-size: 12px; border-color: transparent; background: transparent; color: var(--r-muted)}
-.seg button[aria-pressed=true] {background: var(--r-paper); border-color: var(--r-stroke); color: var(--r-green); font-weight: 600}
-.paramRow {display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; font-size: 12.5px}
-.paramRow label {display: inline-flex; align-items: center; gap: 6px}
-.paramRow select {height: 30px; padding: 0 8px; font-size: 12px}
-.toggleRow {display: flex; align-items: center; gap: 7px; font-size: 12.5px; cursor: pointer}
-.toggleRow input {width: 15px; height: 15px; accent-color: var(--r-solid); margin: 0; flex-shrink: 0}
+/* AI 构图精简选择 */
+.layoutChips {display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 7px}
+.studio .layoutChips button {padding: 5px 11px; font-size: 12px; border-radius: 999px; background: var(--r-light); color: var(--r-muted); border-color: transparent}
+.studio .layoutChips button[aria-pressed=true] {background: var(--r-solid); color: #fff; border-color: var(--r-solid)}
+.tip {display: block; line-height: 1.55; margin-bottom: 10px}
 .notesBox {display: grid; gap: 5px; font-size: 12px; color: var(--r-muted)}
 .notesBox input {width: 100%; height: 34px; padding: 0 10px; font-size: 12.5px; color: var(--r-ink)}
 
-/* 底部生成栏（与羊毛毡/绣绷统一滑块） */
-.dock {padding: clamp(13px, 1.4cqi, 18px); border-top: 1px solid var(--r-stroke); display: grid; gap: 10px}
-.countSlider {display: grid; gap: 5px; font-size: 13px; font-weight: 600}
-.countSlider > span:first-child {display: flex; justify-content: space-between; align-items: center}
-.countSlider strong {color: var(--r-green); font-variant-numeric: tabular-nums}
-.countSlider input[type=range] {width: 100%; margin: 0; accent-color: var(--r-solid); cursor: pointer}
-.ticks {display: flex; justify-content: space-between; margin-top: -2px}
+/* 底部批量执行栏 */
+.dock {padding: clamp(13px, 1.4cqi, 18px); border-top: 1px solid var(--r-stroke); display: grid; gap: 9px}
+.summaryLine {display: flex; align-items: center; justify-content: space-between; font-size: 12.5px}
+.summaryLine strong {color: var(--r-green)}
 .dock .primary {width: 100%; height: 42px; font-size: 14px; font-weight: 650; border-radius: 10px}
 .dockHint {text-align: center; line-height: 1.5}
-.aiSubBar {display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; border-radius: 10px; background: var(--r-light)}
-.aiSubBar strong {display: block; font-size: 12.5px}
-.studio .aiSubBtn {height: 32px; padding: 0 11px; font-size: 12px; color: var(--r-green); border-color: color-mix(in srgb, var(--r-green) 42%, var(--r-stroke))}
 
-/* 右侧大主舞台 */
+/* 右侧一一对应结果画廊 */
 .card {position: sticky; top: 12px; overflow: hidden; display: flex; flex-direction: column}
-.header {display: flex; align-items: center; gap: 10px; padding: 12px 15px; border-bottom: 1px solid var(--r-stroke); min-height: 52px}
+.header {display: flex; align-items: center; gap: 10px; padding: 12px 15px; border-bottom: 1px solid var(--r-stroke); min-height: 52px; flex-wrap: wrap}
 .header h3 {font-size: 14.5px; font-weight: 650; white-space: nowrap}
+.progressPill {display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; background: var(--r-picked); color: var(--r-green); font-size: 11.5px; font-weight: 600; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
 .headerRight {display: flex; align-items: center; gap: 6px; margin-left: auto}
-.success {display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--r-green)}
-.tabs {display: inline-flex; border-radius: 8px; padding: 2px; background: var(--r-light); gap: 2px}
-.studio .tabs button {padding: 3px 10px; border: 0; background: transparent; border-radius: 6px; color: var(--r-muted); font-size: 12px}
-.studio .tabs button[aria-pressed=true] {background: var(--r-paper); color: var(--r-green); box-shadow: 0 1px 3px #283d351c}
-.studio .chipBtn {padding: 3px 9px; font-size: 12px; border-radius: 999px; background: var(--r-light)}
-.studio .chipBtn[aria-pressed=true] {background: var(--r-solid); border-color: var(--r-solid); color: #fff}
-
-.stage {
-  position: relative; display: grid; place-items: center; container-type: size;
-  height: clamp(320px, min(55vh, 52cqi), 600px); margin: 12px; padding: 12px;
-  background: radial-gradient(var(--r-stroke) .65px, transparent .75px) 0 0 / 13px 13px, var(--r-light);
-  border-radius: 11px; overflow: hidden;
-}
-.studio .result {position: relative; display: block; width: 100%; height: 100%; border: 0; padding: 0; background: none; cursor: zoom-in; border-radius: 0}
-.studio .result:hover:not(:disabled) {background: none}
-.studio .result img {display: block; width: 100%; height: 100%; object-fit: contain; user-select: none}
-.compareBadge {position: absolute; top: 8px; left: 8px; padding: 3px 9px; border-radius: 999px; background: #1e342ecc; color: #fff; font-size: 11px; font-weight: 600}
-.wait, .composition {color: var(--r-muted); max-width: 340px; padding: 12px; display: flex; flex-direction: column; gap: 9px; align-items: center; text-align: center; line-height: 1.65}
-.wait strong, .composition strong {color: var(--r-ink); font-size: 14.5px}
-.wait svg {color: var(--r-green)}
-.composition .layoutIcon {height: clamp(96px, 24cqh, 160px); width: auto; aspect-ratio: 1; background: var(--r-paper); border-radius: 15px; padding: 10px; box-shadow: 0 4px 16px #2c493910}
-
-.resultFoot {padding: 0 14px 14px; display: grid; gap: 10px}
-.thumbs {display: flex; gap: 7px; overflow-x: auto}
-.studio .thumbs button {width: 50px; height: 50px; padding: 2px; border-radius: 8px; overflow: hidden; flex-shrink: 0}
-.studio .thumbs button[aria-pressed=true] {border-color: var(--r-green); box-shadow: 0 0 0 1px var(--r-green)}
-.thumbs img {width: 100%; height: 100%; object-fit: cover; border-radius: 5px}
-.resultActions {display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap}
-.metaText {font-size: 12px; color: var(--r-muted)}
-.btnRow {display: flex; align-items: center; gap: 6px; margin-left: auto; flex-wrap: wrap}
-.studio .ghostBtn {height: 33px; padding: 0 11px; font-size: 12px; background: var(--r-light)}
 .studio .downloadBtn {height: 33px; padding: 0 13px; font-size: 12.5px; background: var(--r-solid); border-color: var(--r-solid); color: #fff; font-weight: 600}
 .studio .downloadBtn:hover:not(:disabled) {background: #184e44; border-color: #184e44; color: #fff}
 
-.studio .error {padding: 9px 12px; border-radius: 9px; background: color-mix(in srgb, #b74832 8%, var(--r-paper)); color: color-mix(in srgb, #bf4732 85%, var(--r-ink)); font-size: 12px; overflow-wrap: anywhere}
+.singleGrid {padding: 13px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px}
+.resultGrid {padding: 13px; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px}
+.resultItem {border: 1px solid var(--r-stroke); border-radius: 12px; background: var(--r-paper); overflow: hidden; display: flex; flex-direction: column}
+.resultItemHead {display: flex; align-items: center; gap: 7px; padding: 8px 10px; border-bottom: 1px solid var(--r-stroke); min-width: 0}
+.resultOrder {padding: 1px 6px; border-radius: 5px; background: var(--r-solid); color: #fff; font-size: 11px; font-weight: 650; flex: none}
+.resultItemHead strong {font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0}
+.resultHeadBtns {display: flex; align-items: center; gap: 4px; flex: none}
+.studio .chipBtn {padding: 2px 8px; font-size: 11.5px; border-radius: 999px; background: var(--r-light)}
+.studio .chipBtn[aria-pressed=true] {background: var(--r-solid); border-color: var(--r-solid); color: #fff}
+
+.stageSingle, .stageTile {
+  position: relative; display: grid; place-items: center; padding: 10px;
+  background: radial-gradient(var(--r-stroke) .65px, transparent .75px) 0 0 / 13px 13px, var(--r-light);
+  overflow: hidden;
+}
+.stageSingle {height: clamp(320px, min(52vh, 50cqi), 540px)}
+.stageTile {aspect-ratio: 1; min-height: 210px}
+.studio .result {position: relative; display: block; width: 100%; height: 100%; border: 0; padding: 0; background: none; cursor: zoom-in; border-radius: 0}
+.studio .result:hover:not(:disabled) {background: none}
+.studio .result img {display: block; width: 100%; height: 100%; object-fit: contain; user-select: none}
+.compareBadge {position: absolute; top: 6px; left: 6px; padding: 2px 8px; border-radius: 999px; background: #1e342ecc; color: #fff; font-size: 11px; font-weight: 600}
+.wait {color: var(--r-muted); max-width: 280px; padding: 10px; display: flex; flex-direction: column; gap: 8px; align-items: center; text-align: center; line-height: 1.55}
+.wait strong {color: var(--r-ink); font-size: 13.5px}
+.wait svg {color: var(--r-green)}
+
+.resultItemFoot {display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 10px; border-top: 1px solid var(--r-stroke); flex-wrap: wrap}
+.metaText {font-size: 11px; color: var(--r-muted)}
+.btnRow {display: flex; align-items: center; gap: 5px; margin-left: auto; flex-wrap: wrap}
+.studio .ghostBtn {height: 28px; padding: 0 9px; font-size: 11.5px; background: var(--r-light)}
+.studio .downloadSm {height: 28px; padding: 0 10px; font-size: 11.5px; background: var(--r-solid); border-color: var(--r-solid); color: #fff; font-weight: 600}
+.studio .downloadSm:hover:not(:disabled) {background: #184e44; border-color: #184e44; color: #fff}
+
+.studio .error {padding: 8px 11px; border-radius: 8px; background: color-mix(in srgb, #b74832 8%, var(--r-paper)); color: color-mix(in srgb, #bf4732 85%, var(--r-ink)); font-size: 12px; overflow-wrap: anywhere}
 .spin {animation: reorderSpin .9s linear infinite}
 @keyframes reorderSpin {to {transform: rotate(360deg)}}
 
-@container reorder (max-width: 860px) {
+@container reorder (max-width: 900px) {
   .layout {grid-template-columns: minmax(0, 1fr)}
   .card {position: static}
-  .stage {height: clamp(280px, 50vh, 460px)}
 }
-@container reorder (max-width: 460px) {
-  .layoutGrid, .layoutPair {grid-template-columns: minmax(0, 1fr)}
+@container reorder (max-width: 560px) {
+  .resultGrid {grid-template-columns: minmax(0, 1fr)}
   .empty {min-height: 360px}
-  .art img, .coverArt .layoutIcon {width: 72px}
+  .art img {width: 72px}
 }
 @media (prefers-reduced-motion: reduce) {
   .studio .spin {animation: none}

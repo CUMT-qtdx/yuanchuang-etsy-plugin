@@ -21,6 +21,7 @@ import { isSideBack, firstPassSurfacePrompt } from './multi-view/surface-continu
 import { directionFor, validateViewpoint } from './multi-view/view-direction-v1.ts'
 import { createDirectionGuide } from './multi-view/direction-guide.ts'
 import { spatialLocks, reconcileSpatialReview } from './multi-view/spatial-v1.ts'
+import type { WorkroomId } from '../studios/registry.ts'
 
 export interface WorkflowDeps {
   queue: GenerationTaskQueue
@@ -116,7 +117,7 @@ export class EtsyWorkflow {
     if (!product) throw new Error('找不到商品项目')
     return product
   }
-  async list(scope?: 'products' | 'hoop' | 'reorder'): Promise<EtsyProduct[]> {
+  async list(scope?: 'products' | 'hoop' | 'reorder' | 'charm'): Promise<EtsyProduct[]> {
     await this.ready; await this.serial
     // 宿主的活动任务检查仍遍历全部工作台，用户界面只读取对应的创作记录。
     return structuredClone(!scope ? this.products : this.products.filter(item =>
@@ -1325,38 +1326,52 @@ export class EtsyWorkflow {
     if (/[\u0000-\u001f\u007f]/.test(clean)) throw new Error('分组名称不能包含控制字符')
     return clean
   }
-  async listGroups(): Promise<CreationGroup[]> {
-    await this.ready; await this.serial
-    return structuredClone(this.groups)
+  private groupScope(group: CreationGroup): WorkroomId {
+    return group.scope ?? 'felt'
   }
-  async createGroup(name: string): Promise<CreationGroup[]> {
+  private productScope(product: EtsyProduct): WorkroomId {
+    return product.creative?.kind ?? 'felt'
+  }
+  private groupsFor(scope: WorkroomId): CreationGroup[] {
+    return structuredClone(this.groups.filter(group => this.groupScope(group) === scope))
+  }
+  async listGroups(scope: WorkroomId = 'felt'): Promise<CreationGroup[]> {
+    await this.ready; await this.serial
+    return this.groupsFor(scope)
+  }
+  async createGroup(name: string, scope: WorkroomId = 'felt'): Promise<CreationGroup[]> {
     const clean = this.validateGroupName(name)
     return this.tx(async () => {
-      if (this.groups.some(group => group.name.toLocaleLowerCase() === clean.toLocaleLowerCase())) throw new Error('已存在同名分组')
-      if (this.groups.length >= 50) throw new Error('分组数量已达上限（50 个）')
-      const next: CreationGroup[] = [...this.groups, { id: randomUUID(), name: clean, createdAt: Date.now() }]
+      const scoped = this.groups.filter(group => this.groupScope(group) === scope)
+      if (scoped.some(group => group.name.toLocaleLowerCase() === clean.toLocaleLowerCase())) throw new Error('已存在同名分组')
+      if (scoped.length >= 50) throw new Error('分组数量已达上限（50 个）')
+      const entry: CreationGroup = { id: randomUUID(), name: clean, createdAt: Date.now(), ...(scope === 'felt' ? {} : { scope }) }
+      const next: CreationGroup[] = [...this.groups, entry]
       await this.store.saveGroups(next)
       this.groups = next
-      return structuredClone(this.groups)
+      return this.groupsFor(scope)
     })
   }
-  async renameGroup(groupId: string, name: string): Promise<CreationGroup[]> {
+  async renameGroup(groupId: string, name: string, scope?: WorkroomId): Promise<CreationGroup[]> {
     if (!/^[a-zA-Z0-9-]{1,80}$/.test(groupId)) throw new Error('无效分组 ID')
     const clean = this.validateGroupName(name)
     return this.tx(async () => {
       const target = this.groups.find(group => group.id === groupId)
-      if (!target) throw new Error('分组不存在')
-      if (this.groups.some(group => group.id !== groupId && group.name.toLocaleLowerCase() === clean.toLocaleLowerCase())) throw new Error('已存在同名分组')
+      if (!target || (scope && this.groupScope(target) !== scope)) throw new Error('分组不存在')
+      const targetScope = this.groupScope(target)
+      if (this.groups.some(group => group.id !== groupId && this.groupScope(group) === targetScope && group.name.toLocaleLowerCase() === clean.toLocaleLowerCase())) throw new Error('已存在同名分组')
       const next = this.groups.map(group => group.id === groupId ? { ...group, name: clean } : group)
       await this.store.saveGroups(next)
       this.groups = next
-      return structuredClone(this.groups)
+      return this.groupsFor(targetScope)
     })
   }
-  async deleteGroup(groupId: string): Promise<CreationGroup[]> {
+  async deleteGroup(groupId: string, scope?: WorkroomId): Promise<CreationGroup[]> {
     if (!/^[a-zA-Z0-9-]{1,80}$/.test(groupId)) throw new Error('无效分组 ID')
     return this.tx(async () => {
-      if (!this.groups.some(group => group.id === groupId)) throw new Error('分组不存在')
+      const target = this.groups.find(group => group.id === groupId)
+      if (!target || (scope && this.groupScope(target) !== scope)) throw new Error('分组不存在')
+      const targetScope = this.groupScope(target)
       const next = this.groups.filter(group => group.id !== groupId)
       await this.store.saveGroups(next)
       this.groups = next
@@ -1366,7 +1381,7 @@ export class EtsyWorkflow {
         delete product.groupId
         await this.store.save(product, { bumpRevision: false })
       }
-      return structuredClone(this.groups)
+      return this.groupsFor(targetScope)
     })
   }
   async moveToGroup(id: string, groupId: string): Promise<EtsyProduct> {
@@ -1375,9 +1390,13 @@ export class EtsyWorkflow {
     if (targetGroup && !/^[a-zA-Z0-9-]{1,80}$/.test(targetGroup)) throw new Error('无效分组 ID')
     return this.tx(async () => {
       const product = this.find(id)
-      if (targetGroup && !this.groups.some(group => group.id === targetGroup)) throw new Error('目标分组不存在')
-      if (targetGroup) product.groupId = targetGroup
-      else delete product.groupId
+      if (targetGroup) {
+        const group = this.groups.find(item => item.id === targetGroup)
+        if (!group || this.groupScope(group) !== this.productScope(product)) throw new Error('目标分组不存在')
+        product.groupId = targetGroup
+      } else {
+        delete product.groupId
+      }
       // 分组归类不触碰文案/编辑乐观锁，避免打断未保存草稿。
       await this.store.save(product, { bumpRevision: false })
       return structuredClone(product)
