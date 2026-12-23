@@ -105,6 +105,12 @@ test('重启后按运行版本核实结果，过时的更新交接不会永久�
   assert.equal((await restart('installing', next, 1000)).phase, 'installing')
   assert.equal((await restart('restarting', next, 100000)).phase, 'failed')
   assert.equal((await restart('failed', PLUGIN_VERSION, 100000)).phase, 'completed')
+  // 当前版本已高于历史 completed 记录（如手动跑新版 EXE 安装）时，自动清掉旧版本“已更新到 2.1.8-etsy”提示。
+  const stale = await restart('completed', '2.1.8-etsy', 1000)
+  assert.equal(stale.phase, 'idle')
+  assert.equal(stale.message, undefined)
+  const persisted = JSON.parse(await fs.readFile(path.join(service.root, 'state.json'), 'utf8'))
+  assert.equal(persisted.phase, 'idle')
 })
 test('更新交接脚本强杀残留进程时容忍已自行退出的子进程，不因竞态中断回滚',async()=>{
  const script=await fs.readFile(new URL('../distribution/windows/Apply-Update.ps1',import.meta.url),'utf8')

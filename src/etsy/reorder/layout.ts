@@ -1,7 +1,20 @@
 import type { Raster } from './grid.ts'
 
 export type LocalCoverShape = 'square' | 'heart' | 'circle' | 'scatter'
-export type CoverShape = 'follow' | LocalCoverShape
+export type CreativeCoverShape =
+  | 'fan'
+  | 'wreath'
+  | 'heart'
+  | 'cloud'
+  | 'crescent'
+  | 'ribbon'
+  | 'arch'
+  | 'starburst'
+  | 'bowtie'
+  | 'circle'
+  | 'scatter'
+  | 'hand-fan'
+export type CoverShape = 'auto' | 'follow' | LocalCoverShape | CreativeCoverShape
 export type StickerLayout = 'grid' | 'stagger' | CoverShape
 export type StickerSource = 'sheet' | 'stack'
 export type Density = 'loose' | 'normal' | 'dense'
@@ -17,16 +30,66 @@ export interface ReorderOptions {
   columns?: number
   heroIndex?: number
 }
+export const CREATIVE_COVER_SHAPES: readonly CreativeCoverShape[] = [
+  'fan',
+  'wreath',
+  'crescent',
+  'cloud',
+  'heart',
+  'ribbon',
+  'arch',
+  'starburst',
+  'bowtie',
+  'hand-fan',
+  'circle',
+  'scatter',
+] as const
 export const layoutLabels: Record<StickerLayout, string> = {
+  auto: '创意随机排版',
   follow: '跟随原图构图',
   grid: '整齐分格',
   stagger: '错落平铺',
   square: '方形满铺',
   heart: '心形拼贴',
-  circle: '圆形围合',
-  scatter: '清新散铺',
+  circle: '立体满圆',
+  scatter: '杂志风散铺',
+  fan: '银杏折扇展开',
+  wreath: '中空花环圆圈',
+  cloud: '蓬松云朵轮廓',
+  crescent: '新月弧形流线',
+  ribbon: '斜向丝带瀑布',
+  arch: '复古拱门画框',
+  starburst: '星芒花瓣发散',
+  bowtie: '蝴蝶结双翼',
+  'hand-fan': '手持扇形展开',
 }
-export const isCover = (layout: StickerLayout): layout is CoverShape => ['follow', 'square', 'circle', 'heart', 'scatter'].includes(layout)
+export const isCover = (layout: StickerLayout): layout is CoverShape =>
+  layout !== 'grid' && layout !== 'stagger' && Object.hasOwn(layoutLabels, layout)
+
+/**
+ * 为 AI 叠放图挑选变化幅度大的创意版式：
+ * - 若识别出原图本身已是圆形或心形，优先避开同轮廓，强拉视觉反差；
+ * - 批内多图自动错开，单张「换一版」自动避开上一版式。
+ */
+export function pickCreativeShape(options: {
+  sourceShape?: LocalCoverShape
+  exclude?: ReadonlyArray<StickerLayout>
+  random?: () => number
+} = {}): CreativeCoverShape {
+  const random = options.random ?? Math.random
+  const excluded = new Set<string>(options.exclude ?? [])
+  const preferred = CREATIVE_COVER_SHAPES.filter(shape => {
+    if (excluded.has(shape)) return false
+    if (options.sourceShape === 'circle' && shape === 'circle') return false
+    if (options.sourceShape === 'heart' && shape === 'heart') return false
+    return true
+  })
+  const pool = preferred.length > 0
+    ? preferred
+    : CREATIVE_COVER_SHAPES.filter(shape => !excluded.has(shape))
+  const finalPool = pool.length > 0 ? pool : CREATIVE_COVER_SHAPES
+  return finalPool[Math.floor(random() * finalPool.length)]!
+}
 export type Point = { x: number; y: number }
 export interface Placement extends Point {
   index: number

@@ -1,4 +1,4 @@
-param([string]$AppPath,[string]$DataDirectory,[string]$ResultFile,[switch]$NoLaunch,[switch]$CheckOnly)
+﻿param([string]$AppPath,[string]$DataDirectory,[string]$ResultFile,[switch]$NoLaunch,[switch]$CheckOnly)
 $ErrorActionPreference='Stop'
 [Console]::OutputEncoding=New-Object System.Text.UTF8Encoding($false)
 $OutputEncoding=[Console]::OutputEncoding
@@ -141,6 +141,14 @@ try {
     }
     $receipt=@{success=$true;version=$actual.version;installerRevision='single-exe-2';method=$method;application=$exe;dataDirectory=$DataDirectory;backup=$backup;log=$log;offline=$true;modelCalls=0}
     $receipt|ConvertTo-Json|Set-Content -LiteralPath (Join-Path $logs 'yuanchuang-offline-latest.json') -Encoding UTF8
+    # 离线/静默安装完成后清理旧的在线更新残留状态，避免检查更新窗口继续显示旧版本号。
+    $staleState=Join-Path $DataDirectory 'plugin-updates\yuanchuang\state.json'
+    if(Test-Path -LiteralPath $staleState -PathType Leaf){
+      try{
+        $prev=Get-Content -LiteralPath $staleState -Raw -Encoding UTF8|ConvertFrom-Json
+        if($prev.phase -ne 'installing'){Remove-Item -LiteralPath $staleState -Force -ErrorAction SilentlyContinue}
+      }catch{Remove-Item -LiteralPath $staleState -Force -ErrorAction SilentlyContinue}
+    }
     Write-Output ('安装成功：'+$actual.version)
     Write-Output '打开 DeepSeek Harness，点击「生图」即可使用。'
     if(-not $NoLaunch){

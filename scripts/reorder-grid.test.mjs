@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
 import { detectGrid, detectStickerRows, evenCuts, gridCount, planTiles, shuffleSlotOrder, validGrid } from '../src/etsy/reorder/grid.ts'
-import { coverPlan, contentPlan, detectStack } from '../src/etsy/reorder/layout.ts'
+import { coverPlan, contentPlan, CREATIVE_COVER_SHAPES, detectStack, pickCreativeShape } from '../src/etsy/reorder/layout.ts'
 import { reorderOptions, reorderPrompt } from '../src/etsy/reorder/prompt.ts'
 import { nearestRatio } from '../src/etsy/reorder/sheet.ts'
 
@@ -165,7 +165,20 @@ test('主图与内容图采用各自的约束，错误分格或编造的版式�
   assert.doesNotMatch(reorderPrompt(main),/non-overlapping, upright/)
   assert.match(reorderPrompt({source:'sheet',layout:'stagger'}),/offset rows/)
   assert.match(reorderPrompt({source:'stack',layout:'follow'}),/FOLLOW SOURCE COMPOSITION FORMAT/)
-  assert.match(reorderPrompt({source:'stack'}),/FOLLOW SOURCE COMPOSITION FORMAT/)
+  assert.match(reorderPrompt({source:'stack'}),/TARGET CREATIVE LAYOUT/)
+  assert.match(reorderPrompt({source:'stack',layout:'fan'}),/GINKGO-LEAF/)
+  assert.match(reorderPrompt({source:'stack',layout:'wreath'}),/WREATH RING/)
+  assert.match(reorderPrompt({source:'stack',layout:'auto',notes:'排成银杏叶扇形并换手轻捏'}),/USER CUSTOM LAYOUT OVERRIDE/)
+  assert.match(reorderPrompt({source:'stack',layout:'auto',notes:'排成银杏叶扇形并换手轻捏'}),/排成银杏叶扇形并换手轻捏/)
+  // 创意随机版式避开原图同轮廓与批内重复
+  for (let i = 0; i < 30; i++) {
+    assert.notEqual(pickCreativeShape({ sourceShape: 'circle' }), 'circle')
+    assert.notEqual(pickCreativeShape({ sourceShape: 'heart' }), 'heart')
+  }
+  const picked = []
+  for (let i = 0; i < 5; i++) picked.push(pickCreativeShape({ exclude: picked }))
+  assert.equal(new Set(picked).size, 5)
+  assert.ok(CREATIVE_COVER_SHAPES.length >= 10)
   for(const item of [{layout:'bad'}, {source:'stack',layout:'grid'}, {layout:'circle',density:'???'},{source:'sheet',heroIndex:35,count:25}]){
     assert.throws(()=>reorderOptions(item))
   }

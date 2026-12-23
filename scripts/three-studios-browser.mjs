@@ -99,7 +99,7 @@ try {
   await page.locator('[data-reorder-batch-run]').click()
   await page.locator('[data-reorder-result]').first().waitFor()
   assert.equal(calls.length, 2)
-  assert.match(calls[1].prompt, /FOLLOW SOURCE COMPOSITION FORMAT/)
+  assert.match(calls[1].prompt, /TARGET CREATIVE LAYOUT|DRAMATIC VISUAL REDESIGN/)
   // 点击最左栏绿色「新创作」应立刻重置贴纸工作台
   await page.locator('[data-studio-new="reorder"]').click()
   await button('选择贴纸图片（可多选）').waitFor()

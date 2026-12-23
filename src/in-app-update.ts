@@ -65,8 +65,13 @@ export class AppUpdateService {
     const target = normalizedVersion(this.state.version)
     if (target && ['restarting', 'installing', 'failed', 'completed'].includes(this.state.phase)) {
       const comparison = compareReleaseVersions(PLUGIN_VERSION, target)
-      if (!this.transferWork && comparison >= 0 && this.state.phase !== 'completed') {
+      if (!this.transferWork && comparison > 0 && this.state.phase === 'completed') {
+        // 当前运行版本已高于历史在线更新记录（例如后续通过安装包升级），清除旧版本提示。
+        this.state = initial()
+        await this.persist().catch(() => {})
+      } else if (!this.transferWork && comparison >= 0 && this.state.phase !== 'completed') {
         this.state = { ...initial(), phase: 'completed', version: PLUGIN_VERSION, message: `已更新到 ${PLUGIN_VERSION}` }
+        await this.persist().catch(() => {})
       } else if (!this.handoff && comparison < 0 && this.state.phase === 'completed') {
         this.state = { ...this.state, phase: 'failed', message: `当前仍在运行 ${PLUGIN_VERSION}，请完全退出后重新打开，或使用安装包更新。` }
       } else if (comparison < 0 && ['restarting', 'installing'].includes(this.state.phase)

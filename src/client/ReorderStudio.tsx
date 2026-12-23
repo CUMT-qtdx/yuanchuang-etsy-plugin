@@ -4,9 +4,9 @@ import {
   LoaderCircle, Plus, RotateCcw, ShieldCheck, Shuffle, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react'
 import { detectGrid, evenCuts, gridCount, MAX_DIVISIONS, type Grid, type Tile } from '../etsy/reorder/grid.ts'
-import { layoutLabels, type CoverShape } from '../etsy/reorder/layout.ts'
+import { detectStack, layoutLabels, pickCreativeShape, type CoverShape } from '../etsy/reorder/layout.ts'
 import {
-  exampleFile, exampleUrl, nearestRatio, openSheet, readSubject, sortRowSheet, sortSheet,
+  exampleFile, exampleUrl, openSheet, readSubject, sortRowSheet, sortSheet,
   type ReorderSheet,
 } from '../etsy/reorder/sheet.ts'
 import type { GenerationMetadata } from '../metadata/generated.ts'
@@ -23,6 +23,8 @@ type Preview = { images: CreationPreviewImage[]; index: number }
 interface BatchResult {
   url: string
   engine: EngineMode
+  layout?: CoverShape
+  customLayout?: boolean
   count?: number
   tiles?: Tile[]
   order?: number[]
@@ -37,6 +39,8 @@ interface BatchItem {
   grid: Grid
   editingGrid: boolean
   status: 'idle' | 'running' | 'done' | 'error'
+  activeLayout?: CoverShape
+  usedLayouts: CoverShape[]
   result?: BatchResult
   error?: string
   compareOriginal: boolean
@@ -49,13 +53,6 @@ const makeId = (): string => typeof crypto !== 'undefined' && typeof crypto.rand
 const exampleBefore = exampleUrl(), exampleAfter = exampleUrl(true)
 const message = (error: unknown): string => error instanceof Error ? error.message : '图片处理失败，请重试。'
 const titleOf = (file: File): string => file.name.replace(/\.[^.]+$/, '').slice(0, 80) || '贴纸图'
-const aiLayouts: ReadonlyArray<{ id: CoverShape; label: string; tip: string }> = [
-  { id: 'follow', label: '跟随原图', tip: '保持原图构图（含手持/方形/圆形），打乱人物位置与前后顺序' },
-  { id: 'heart', label: '心形拼贴', tip: '重排为完整心形贴纸拼贴' },
-  { id: 'square', label: '方形满铺', tip: '重排为饱满方形贴纸堆' },
-  { id: 'circle', label: '圆形围合', tip: '重排为居中圆形贴纸簇' },
-  { id: 'scatter', label: '清新散铺', tip: '重排为自然微倾散铺平铺' },
-]
 
 function releaseResult(result?: BatchResult): void {
   if (result?.blobUrl) URL.revokeObjectURL(result.url)
@@ -118,7 +115,6 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
   const opened = useRef<{ id: string }>()
 
   const [items, setItems] = useState<BatchItem[]>([])
-  const [aiLayout, setAiLayout] = useState<CoverShape>('follow')
   const [notes, setNotes] = useState('')
   const [loadingFiles, setLoadingFiles] = useState(false)
   const [batchRunning, setBatchRunning] = useState(false)
@@ -161,7 +157,6 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
     operation.current++
     for (const item of itemsRef.current) releaseItem(item)
     setItems([])
-    setAiLayout('follow')
     setNotes('')
     setError('')
     setBatchProgress('')
@@ -192,28 +187,39 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
     return { url: sorted.url, engine: 'local-grid', count: sorted.count, tiles: sorted.tiles, blobUrl: true }
   }
 
-  async function runAiItem(item: BatchItem): Promise<BatchResult> {
+  async function runAiItem(item: BatchItem, chosenLayout: CoverShape, customNotes: string): Promise<BatchResult> {
     if (item.sheet.file.size > 10 * 1024 * 1024) {
       throw new Error(`「${item.sheet.file.name}」超过 10 MiB，请压缩后再用 AI 重排。`)
     }
     const subject = await readSubject(item.sheet.file)
-    const ratio = aiLayout === 'follow' ? nearestRatio(item.sheet.width, item.sheet.height) : '1:1'
+    const ratio = '1:1'
     const record = await props.generate({
       subject,
       ratio,
       batchCount: 1,
       layout: {
         source: 'stack',
-        layout: aiLayout,
+        layout: chosenLayout,
         density: 'normal',
-        hero: aiLayout === 'follow' ? 'change' : 'keep',
+        hero: 'change',
         removeBadges: true,
-        ...(notes.trim() ? { notes: notes.trim() } : {}),
+        ...(customNotes ? { notes: customNotes } : {}),
       },
     })
     const first = record.images[0]
     if (!first) throw new Error(record.error || '模型未返回图片。')
-    return { url: first.url, engine: 'ai', metadata: first.metadata, blobUrl: false }
+    return { url: first.url, engine: 'ai', layout: chosenLayout, customLayout: !!customNotes, metadata: first.metadata, blobUrl: false }
+  }
+
+  function nextLayoutFor(item: BatchItem, batchUsed: CoverShape[]): { layout: CoverShape; custom: boolean } {
+    const trimmed = notes.trim()
+    if (trimmed) return { layout: 'auto', custom: true }
+    const sourceShape = detectStack(item.sheet.raster)
+    const picked = pickCreativeShape({
+      sourceShape,
+      exclude: [...batchUsed, ...item.usedLayouts],
+    })
+    return { layout: picked, custom: false }
   }
 
   async function addFiles(files?: File[]): Promise<void> {
@@ -250,6 +256,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             grid: sheet.initial,
             editingGrid: false,
             status: 'idle',
+            usedLayouts: [],
             compareOriginal: false,
           }
           // 整齐网格 / 整齐多行平铺图在导入时立即免费本机打乱，零延迟出图。
@@ -304,20 +311,28 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
     const token = operation.current
     const mode = overrideMode ?? target.mode
     const grid = overrideGrid ?? target.grid
+    const trimmedNotes = notes.trim()
+    const siblingLayouts = itemsRef.current
+      .filter(entry => entry.id !== id && entry.result?.layout && entry.result.layout !== 'auto')
+      .map(entry => entry.result!.layout!)
+    const picked = mode === 'ai' ? nextLayoutFor(target, siblingLayouts) : undefined
     setError('')
-    patchItem(id, cur => ({ ...cur, status: 'running', error: undefined, compareOriginal: false }))
+    patchItem(id, cur => ({ ...cur, status: 'running', activeLayout: picked?.layout, error: undefined, compareOriginal: false }))
     try {
       const next = mode === 'ai'
-        ? await runAiItem(target)
+        ? await runAiItem(target, picked!.layout, trimmedNotes)
         : await runLocalItem(target, grid, mode)
       if (token !== operation.current) { releaseResult(next); return }
       patchItem(id, cur => {
         releaseResult(cur.result)
-        return { ...cur, mode, grid, result: next, status: 'done', error: undefined }
+        const nextUsed = picked && !picked.custom
+          ? [...cur.usedLayouts.slice(-9), picked.layout]
+          : cur.usedLayouts
+        return { ...cur, mode, grid, activeLayout: undefined, usedLayouts: nextUsed, result: next, status: 'done', error: undefined }
       })
     } catch (caught) {
       if (token !== operation.current) return
-      patchItem(id, cur => ({ ...cur, status: 'error', error: message(caught) }))
+      patchItem(id, cur => ({ ...cur, activeLayout: undefined, status: 'error', error: message(caught) }))
     }
   }
 
@@ -335,25 +350,34 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
         if (pendingAiCount === 0) return true
         return item.status !== 'done'
       })
+      const batchUsed: CoverShape[] = []
+      const trimmedNotes = notes.trim()
       for (let i = 0; i < queue.length; i++) {
         if (token !== operation.current) return
         const current = itemsRef.current.find(entry => entry.id === queue[i].id)
         if (!current) continue
         const orderIndex = itemsRef.current.findIndex(entry => entry.id === current.id) + 1
-        setBatchProgress(`正在重排第 ${orderIndex} / ${itemsRef.current.length} 张（${current.sheet.file.name}）…`)
-        patchItem(current.id, cur => ({ ...cur, status: 'running', error: undefined, compareOriginal: false }))
+        const picked = current.mode === 'ai' ? nextLayoutFor(current, batchUsed) : undefined
+        if (picked && !picked.custom) batchUsed.push(picked.layout)
+        setBatchProgress(picked
+          ? `正在重排第 ${orderIndex} / ${itemsRef.current.length} 张（${picked.custom ? '按要求创意重排' : layoutLabels[picked.layout]}）…`
+          : `正在重排第 ${orderIndex} / ${itemsRef.current.length} 张（${current.sheet.file.name}）…`)
+        patchItem(current.id, cur => ({ ...cur, status: 'running', activeLayout: picked?.layout, error: undefined, compareOriginal: false }))
         try {
           const next = current.mode === 'ai'
-            ? await runAiItem(current)
+            ? await runAiItem(current, picked!.layout, trimmedNotes)
             : await runLocalItem(current)
           if (token !== operation.current) { releaseResult(next); return }
           patchItem(current.id, cur => {
             releaseResult(cur.result)
-            return { ...cur, result: next, status: 'done', error: undefined }
+            const nextUsed = picked && !picked.custom
+              ? [...cur.usedLayouts.slice(-9), picked.layout]
+              : cur.usedLayouts
+            return { ...cur, activeLayout: undefined, usedLayouts: nextUsed, result: next, status: 'done', error: undefined }
           })
         } catch (caught) {
           if (token !== operation.current) return
-          patchItem(current.id, cur => ({ ...cur, status: 'error', error: message(caught) }))
+          patchItem(current.id, cur => ({ ...cur, activeLayout: undefined, status: 'error', error: message(caught) }))
         }
       }
     } finally {
@@ -507,8 +531,8 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
           <span><ArrowRight size={22} /></span>
           <img src={exampleAfter} alt="" />
         </div>
-        <h2>一次上传 1～12 张贴纸图，自动识别并一一对应打乱顺序</h2>
-        <p>支持套图整组拖入（如 1 张整齐平铺图 + 3 张手持/叠放图）：整齐平铺图本机免费秒切打乱，错综叠放图自动交由 AI 按原构图打乱人物与前后顺序，进几张出几张。</p>
+        <h2>一次上传 1～12 张贴纸图，自动识别并一一对应创意重排</h2>
+        <p>支持套图整组拖入：整齐平铺图本机免费秒切打乱；错综叠放/主图保持人物不变，由 AI 自动随机重塑新颖有设计感的版式（银杏折扇、花环、新月、云朵、拱门、瀑布流等），批内不撞款。</p>
         <div className={css.actions}>
           <button className={css.primary} type="button" onClick={() => input.current?.click()} disabled={locked}>
             {loadingFiles ? <><LoaderCircle size={17} className={css.spin} />正在识别…</> : <><Upload size={17} />选择贴纸图片（可多选）</>}
@@ -628,18 +652,12 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
           {aiItems.length > 0 && (
             <div className={css.section}>
               <div className={css.heading}>
-                <h3><Sparkles size={16}/>AI 重排方式</h3>
-                <small>仅作用于「错综叠放」图片</small>
+                <h3><Sparkles size={16}/>AI 创意随机排版</h3>
+                <small>自动随机 · 批内不撞款</small>
               </div>
-              <div className={css.layoutChips} role="group" aria-label="AI 构图方式">
-                {aiLayouts.map(opt => (
-                  <button key={opt.id} type="button" disabled={locked} aria-pressed={aiLayout === opt.id} title={opt.tip}
-                    onClick={() => setAiLayout(opt.id)}>
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-              <small className={css.tip}>{aiLayouts.find(item => item.id === aiLayout)?.tip}</small>
+              <small className={css.tip}>
+                人物与画风保持原样，每次自动从 12 种创意版式（银杏折扇、中空花环、新月弧形、蓬松云朵、复古拱门、斜向瀑布、星芒发散、蝴蝶结、心形等）中随机重塑构图；填写下方要求时则严格按你的要求排版。
+              </small>
               <label className={css.notesBox}>
                 <span>补充要求（可选）</span>
                 <input
@@ -648,7 +666,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                   disabled={locked}
                   value={notes}
                   onChange={e => setNotes(e.target.value)}
-                  placeholder="例如：把香蕉猫放显眼位置，四周顺序打乱更明显"
+                  placeholder="留空自动创意随机；可指定如：银杏叶扇形展开、不要手、排成复古拱门"
                 />
               </label>
             </div>
@@ -699,8 +717,10 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                   <strong title={item.sheet.file.name}>{item.sheet.file.name}</strong>
                   <span className={item.result?.engine === 'ai' || (isAi && !item.result) ? css.modeAi : css.modeLocal}>
                     {item.result
-                      ? (item.result.engine === 'ai' ? 'AI 已重排' : `本机已打乱 · ${item.result.count} 贴`)
-                      : isAi ? '待 AI 重排' : '待分格确认'}
+                      ? (item.result.engine === 'ai'
+                        ? (item.result.customLayout ? 'AI · 自定义排版' : `AI · ${item.result.layout ? layoutLabels[item.result.layout] : '已重排'}`)
+                        : `本机已打乱 · ${item.result.count} 贴`)
+                      : isAi ? '待 AI 创意重排' : '待分格确认'}
                   </span>
                   <div className={css.resultHeadBtns}>
                     {item.result && (
@@ -722,8 +742,12 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                   {item.status === 'running' ? (
                     <div className={css.wait} role="status">
                       <LoaderCircle className={css.spin} size={24}/>
-                      <strong>{isAi ? '正在用 AI 重排顺序…' : '正在本机切块打乱…'}</strong>
-                      <span>{isAi ? `按「${layoutLabels[aiLayout]}」重新排列人物与前后层次` : '原像素无损换位中'}</span>
+                      <strong>{isAi ? '正在用 AI 创意重排…' : '正在本机切块打乱…'}</strong>
+                      <span>{isAi
+                        ? (notes.trim()
+                          ? '人物不变，按你的补充要求重塑整体版式'
+                          : `人物不变，按「${item.activeLayout ? layoutLabels[item.activeLayout] : '创意随机'}」重塑构图与层次`)
+                        : '原像素无损换位中'}</span>
                     </div>
                   ) : item.status === 'error' ? (
                     <div className={css.wait} role="alert">
@@ -762,7 +786,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                   <div className={css.btnRow}>
                     <button type="button" className={css.ghostBtn} disabled={locked || (item.mode === 'local-grid' && gridCount(item.grid) < 2)}
                       onClick={() => { void processSingle(item.id) }}>
-                      <Shuffle size={13}/>{item.result ? '重排此张' : '开始此张'}
+                      <Shuffle size={13}/>{item.result ? (isAi ? '换个版式' : '重排此张') : '开始此张'}
                     </button>
                     <button type="button" className={css.ghostBtn} disabled={!item.result || locked} onClick={() => { void copyOne(item) }}>
                       {copiedId === item.id ? <><Check size={13}/>已复制</> : <><Copy size={13}/>复制</>}

@@ -116,15 +116,30 @@ test('贴纸批量工作台｜自动分类、一一对应输出、右上角删�
     assert.equal(await page.locator('[data-queue-item="3"]').getAttribute('data-queue-mode'), 'ai')
     assert.equal(await page.locator('[data-result-item]').count(), 3)
     assert.equal(await page.getByText('自动清除 1688').count(), 0)
+    // 确认已去掉旧版死板形状按钮，采用自动创意随机排版
+    assert.equal(await page.getByRole('group', { name: 'AI 构图方式' }).count(), 0)
+    await page.getByText('AI 创意随机排版', { exact: true }).waitFor()
     await screenshot('批量贴纸-3张混合队列')
 
-    // 点击批量运行：仅对未完成的 #3 调用一次 AI，且默认 layout='follow'
+    // 点击批量运行：仅对未完成的 #3 调用一次 AI，自动抽取非同轮廓的创意版式
     await page.locator('[data-reorder-batch-run]').click()
     await page.waitForFunction(() => document.querySelectorAll('[data-reorder-result]').length === 3)
     assert.equal(await page.evaluate(() => window.generations.length), 1)
-    assert.equal(await page.evaluate(() => window.generations[0].layout.layout), 'follow')
+    const firstLayout = await page.evaluate(() => window.generations[0].layout.layout)
+    assert.notEqual(firstLayout, 'follow')
+    assert.notEqual(firstLayout, 'circle')
     assert.equal(await page.evaluate(() => window.generations[0].layout.removeBadges), true)
     await screenshot('批量贴纸-全部3张完成')
+
+    // 点击「换个版式」自动切换为不同创意版式；填写补充要求后切为 auto + notes 最高优先级
+    await page.locator('[data-result-item="3"]').getByRole('button', { name: '换个版式', exact: true }).click()
+    await page.waitForFunction(() => window.generations.length === 2)
+    assert.notEqual(await page.evaluate(() => window.generations[1].layout.layout), firstLayout)
+    await page.getByLabel('贴纸排版补充要求', { exact: true }).fill('排成银杏叶扇形并换手轻捏')
+    await page.locator('[data-result-item="3"]').getByRole('button', { name: '换个版式', exact: true }).click()
+    await page.waitForFunction(() => window.generations.length === 3)
+    assert.equal(await page.evaluate(() => window.generations[2].layout.layout), 'auto')
+    assert.equal(await page.evaluate(() => window.generations[2].layout.notes), '排成银杏叶扇形并换手轻捏')
 
     // 验证右上角 × 删除第 2 张后，剩下 2 张一一对应
     await button('移除第 2 张原图').click()

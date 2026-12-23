@@ -81,7 +81,7 @@ export function creativeStart(body: Record<string, unknown>, normalize: (request
     if (!Number.isInteger(batch) || batch < 1 || batch > 4) throw new Error('AI 贴纸排版每次可生成 1 至 4 张')
     job = { kind: 'reorder', layout }
     prompt = reorderPrompt(layout)
-    name = (layout.layout === 'follow' ? '贴纸重排' : isCover(layout.layout) ? '贴纸主图' : '贴纸内容图') + ' · ' + layoutLabels[layout.layout]
+    name = (layout.layout === 'follow' ? '贴纸重排' : isCover(layout.layout) ? '贴纸创意排版' : '贴纸内容图') + ' · ' + layoutLabels[layout.layout]
     size = isCover(layout.layout) && layout.layout !== 'follow' ? '1:1' : body.ratio
     count = batch
   }
