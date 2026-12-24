@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowRight, Check, Copy, Download, Expand, Grid2X2, ImagePlus, Layers,
-  LoaderCircle, Plus, RotateCcw, ShieldCheck, Shuffle, SlidersHorizontal, Sparkles, Trash2, Upload, X,
+  LoaderCircle, Plus, RotateCcw, Shuffle, SlidersHorizontal, Sparkles, Trash2, Upload, X,
 } from 'lucide-react'
 import { detectGrid, evenCuts, gridCount, MAX_DIVISIONS, type Grid, type Tile } from '../etsy/reorder/grid.ts'
 import { detectStack, isCover, layoutLabels, pickCreativeShape, type CoverShape, type ReorderOptions, type StickerLayout } from '../etsy/reorder/layout.ts'
@@ -47,6 +47,7 @@ interface BatchItem {
   activeLayout?: CoverShape
   livePhase?: GenerationStage
   liveStartedAt?: number
+  liveQueuePosition?: number
   usedLayouts: CoverShape[]
   result?: BatchResult
   variants?: BatchResult[]
@@ -229,9 +230,10 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
   }, [props.active, props.openRecord, latest])
 
   // 响应最左栏点击历史标题（直接恢复整组双栏工作台）与「+ 新创作」重置。
+  // 允许在任务后台运行时随时点击「+ 新创作」创建并发新批次或切换浏览历史记录。
   useEffect(() => {
     const command = props.openRecord
-    if (!props.active || batchRunning || loadingFiles || !command || opened.current === command) return
+    if (!props.active || loadingFiles || !command || opened.current === command) return
     if (command.id && !props.history.some(item => item.id === command.id)) return
     opened.current = command
     if (command.id) {
@@ -240,12 +242,12 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
     } else {
       reset()
     }
-  }, [props.active, props.openRecord, props.history, batchRunning, loadingFiles])
+  }, [props.active, props.openRecord, props.history, loadingFiles])
 
-  // 实时同步云端运行中记录的每个槽位进度与出图结果（支持多图并行先出先看、不反复重置进度条）。
-  const liveHistoryRecord = (batchRecordId
+  // 只同步当前打开记录的槽位实时进度，绝不把后台其它并发任务的进度串到新建空白页。
+  const liveHistoryRecord = batchRecordId
     ? props.history.find(item => item.id === batchRecordId)
-    : undefined) ?? props.history.find(item => item.pending)
+    : undefined
 
   useEffect(() => {
     if (!liveHistoryRecord) return
@@ -272,6 +274,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
               status: 'done' as const,
               activeLayout: undefined,
               livePhase: 'completed' as const,
+              liveQueuePosition: undefined,
               usedLayouts: used,
               result: slotToResult(liveHistoryRecord.id, slot),
               variants: undefined,
@@ -288,12 +291,20 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
               slotIndex: idx,
               status: 'error' as const,
               activeLayout: undefined,
+              liveQueuePosition: undefined,
               error: slot.error || '这张图片重排未成功',
             }
           }
           if (slot.status === 'queued' || slot.status === 'running') {
             const nextPhase: GenerationStage = slot.phase ?? (slot.status === 'queued' ? 'queued' : 'generating')
-            if (item.status === 'running' && item.livePhase === nextPhase && item.liveStartedAt === slot.startedAt && item.recordId === liveHistoryRecord.id) {
+            const nextQueuePos = slot.queuePosition
+            if (
+              item.status === 'running'
+              && item.livePhase === nextPhase
+              && item.liveStartedAt === slot.startedAt
+              && item.liveQueuePosition === nextQueuePos
+              && item.recordId === liveHistoryRecord.id
+            ) {
               return item
             }
             changed = true
@@ -304,6 +315,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
               status: 'running' as const,
               livePhase: nextPhase,
               liveStartedAt: slot.startedAt,
+              liveQueuePosition: nextQueuePos,
             }
           }
           return item
@@ -326,6 +338,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             status: first ? 'done' as const : 'error' as const,
             activeLayout: undefined,
             livePhase: first ? 'completed' as const : undefined,
+            liveQueuePosition: undefined,
             result: first,
             variants: variants.length > 1 ? variants : undefined,
             variantIndex: 0,
@@ -344,7 +357,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
   const pendingAiCount = items.filter(item => item.mode === 'ai' && item.status !== 'done').length
   const localCount = items.length - aiItems.length
   const readyItems = items.filter(item => !!item.result)
-  const pendingRecord = props.history.find(item => item.pending)
+  const pendingRecord = liveHistoryRecord?.pending ? liveHistoryRecord : undefined
   const runningAiItems = items.filter(item => item.mode === 'ai' && item.status === 'running')
   const aiDoneCount = aiItems.filter(item => item.status === 'done').length
   const showBatchBanner = items.length > 1 && aiItems.length > 1 && (batchRunning || runningAiItems.length > 1)
@@ -353,9 +366,10 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
     if (item.status === 'error') return { status: 'failed' }
     if (item.status === 'running') {
       return {
-        status: item.livePhase === 'queued' ? 'queued' : 'running',
+        status: item.livePhase === 'queued' || (item.liveQueuePosition ?? 0) > 0 ? 'queued' : 'running',
         phase: item.livePhase ?? 'generating',
         startedAt: item.liveStartedAt ?? pendingRecord?.progress?.startedAt,
+        queuePosition: item.liveQueuePosition,
       }
     }
     return { status: 'queued', phase: 'queued' }
@@ -406,6 +420,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             activeLayout: isPendingSlot ? coverLayout : undefined,
             livePhase: isPendingSlot ? (slot.phase ?? (slot.status === 'queued' ? 'queued' : 'generating')) : undefined,
             liveStartedAt: slot.startedAt,
+            liveQueuePosition: isPendingSlot ? slot.queuePosition : undefined,
             usedLayouts: coverLayout && coverLayout !== 'auto' ? [coverLayout] : [],
             result: res,
             runNonce: 0,
@@ -445,11 +460,12 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
           mode: 'ai',
           grid: sheet.initial,
           editingGrid: false,
-          status: record.pending ? 'running' : first ? 'done' : 'error',
-          activeLayout: record.pending ? coverLayout : undefined,
-          livePhase: record.pending ? (record.progress?.phase ?? 'generating') : undefined,
-          liveStartedAt: record.progress?.startedAt,
-          usedLayouts: coverLayout && coverLayout !== 'auto' ? [coverLayout] : [],
+            status: record.pending ? 'running' : first ? 'done' : 'error',
+            activeLayout: record.pending ? coverLayout : undefined,
+            livePhase: record.pending ? (record.progress?.phase ?? 'generating') : undefined,
+            liveStartedAt: record.progress?.startedAt,
+            liveQueuePosition: record.pending ? record.progress?.queuePosition : undefined,
+            usedLayouts: coverLayout && coverLayout !== 'auto' ? [coverLayout] : [],
           result: first,
           variants: variants.length > 1 ? variants : undefined,
           variantIndex: 0,
@@ -679,6 +695,20 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
         const updated = await props.regenerateSlot({ id: batchRecordId, slotIndex: target.slotIndex, layout, ratio: '1:1' })
         if (token !== operation.current) return
         const slot = updated.reorderBatch?.[target.slotIndex]
+        if (updated.pending || slot?.status === 'queued' || slot?.status === 'running') {
+          patchItem(id, cur => ({
+            ...cur,
+            mode: 'ai',
+            grid,
+            recordId: updated.id,
+            status: 'running',
+            livePhase: slot?.phase ?? (slot?.status === 'queued' ? 'queued' : 'generating'),
+            liveStartedAt: slot?.startedAt ?? cur.liveStartedAt,
+            liveQueuePosition: slot?.queuePosition ?? updated.progress?.queuePosition,
+            error: undefined,
+          }))
+          return
+        }
         const res = slot ? slotToResult(updated.id, slot) : (updated.images[0] ? {
           url: updated.images[0].url, engine: 'ai' as const, recordId: updated.id, layout: picked.layout, customLayout: picked.custom, metadata: updated.images[0].metadata, blobUrl: false,
         } : undefined)
@@ -687,7 +717,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
           releaseResult(cur.result)
           const nextUsed = !picked.custom ? [...cur.usedLayouts.slice(-9), picked.layout] : cur.usedLayouts
           return {
-            ...cur, mode: 'ai', grid, recordId: updated.id, activeLayout: undefined, livePhase: 'completed',
+            ...cur, mode: 'ai', grid, recordId: updated.id, activeLayout: undefined, livePhase: 'completed', liveQueuePosition: undefined,
             usedLayouts: nextUsed, result: res, variants: undefined, variantIndex: 0, status: 'done', error: undefined,
           }
         })
@@ -703,17 +733,32 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
       })
       if (token !== operation.current) return
       const slot = record.reorderBatch?.[0]
+      if (snapshot.length === 1) setBatchRecordId(record.id)
+      if (record.pending || slot?.status === 'queued' || slot?.status === 'running') {
+        patchItem(id, cur => ({
+          ...cur,
+          mode: 'ai',
+          grid,
+          recordId: record.id,
+          slotIndex: snapshot.length === 1 ? 0 : cur.slotIndex,
+          status: 'running',
+          livePhase: slot?.phase ?? (slot?.status === 'queued' ? 'queued' : 'generating'),
+          liveStartedAt: slot?.startedAt ?? cur.liveStartedAt,
+          liveQueuePosition: slot?.queuePosition ?? record.progress?.queuePosition,
+          error: undefined,
+        }))
+        return
+      }
       const res = slot ? slotToResult(record.id, slot) : (record.images[0] ? {
         url: record.images[0].url, engine: 'ai' as const, recordId: record.id, layout: picked.layout, customLayout: picked.custom, metadata: record.images[0].metadata, blobUrl: false,
       } : undefined)
       if (!res) throw new Error(slot?.error || record.error || '模型未返回图片。')
-      if (snapshot.length === 1) setBatchRecordId(record.id)
       patchItem(id, cur => {
         releaseResult(cur.result)
         const nextUsed = !picked.custom ? [...cur.usedLayouts.slice(-9), picked.layout] : cur.usedLayouts
         return {
           ...cur, mode: 'ai', grid, recordId: record.id, slotIndex: snapshot.length === 1 ? 0 : cur.slotIndex,
-          activeLayout: undefined, livePhase: 'completed', usedLayouts: nextUsed,
+          activeLayout: undefined, livePhase: 'completed', liveQueuePosition: undefined, usedLayouts: nextUsed,
           result: res, variants: undefined, variantIndex: 0, status: 'done', error: undefined,
         }
       })
@@ -826,20 +871,44 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
           if (cur.mode !== 'ai') {
             return { ...cur, recordId: record.id, slotIndex: idx, ...(res ? { result: res } : {}) }
           }
+          if (slot.status === 'queued' || slot.status === 'running') {
+            return {
+              ...cur,
+              recordId: record.id,
+              slotIndex: idx,
+              status: 'running',
+              livePhase: slot.phase ?? (slot.status === 'queued' ? 'queued' : 'generating'),
+              liveStartedAt: slot.startedAt ?? cur.liveStartedAt,
+              liveQueuePosition: slot.queuePosition ?? record.progress?.queuePosition,
+              error: undefined,
+            }
+          }
           const picked = chosenLayouts.get(cur.id)
           const nextUsed = picked && !picked.custom ? [...cur.usedLayouts.slice(-9), picked.layout] : cur.usedLayouts
           if (res) {
             releaseResult(cur.result)
             return {
-              ...cur, recordId: record.id, slotIndex: idx, activeLayout: undefined, livePhase: 'completed',
+              ...cur, recordId: record.id, slotIndex: idx, activeLayout: undefined, livePhase: 'completed', liveQueuePosition: undefined,
               usedLayouts: nextUsed, result: res, variants: undefined, variantIndex: 0, status: 'done', error: undefined,
             }
           }
           return {
-            ...cur, recordId: record.id, slotIndex: idx, activeLayout: undefined,
+            ...cur, recordId: record.id, slotIndex: idx, activeLayout: undefined, liveQueuePosition: undefined,
             status: 'error', error: slot.error || record.error || '这张图片重排未成功',
           }
         }))
+      } else if (record.pending) {
+        setItems(list => list.map((cur, idx) => cur.mode !== 'ai'
+          ? { ...cur, recordId: record.id, slotIndex: idx }
+          : {
+            ...cur,
+            recordId: record.id,
+            slotIndex: idx,
+            status: 'running',
+            livePhase: record.progress?.phase ?? 'queued',
+            liveStartedAt: record.progress?.startedAt ?? cur.liveStartedAt,
+            liveQueuePosition: record.progress?.queuePosition,
+          }))
       } else {
         // 兼容简化单图模拟后端
         let imgCursor = 0
@@ -1021,22 +1090,22 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
           <span><ArrowRight size={22} /></span>
           <img src={exampleAfter} alt="" />
         </div>
-        <h2>一次上传 1～12 张贴纸图，自动识别并一一对应创意重排</h2>
-        <p>支持套图整组拖入：整齐平铺图本机免费秒切打乱；错综叠放/主图保持人物不变，由 AI 自动随机重塑新颖有设计感的版式（银杏折扇、花环、新月、云朵、拱门、瀑布流等），批内不撞款且整组统一归档。</p>
+        <h2>一次上传 1～12 张贴纸图，自动识别并创意重排</h2>
+        <p>整齐平铺图本机免费打乱 · 错综叠放图由 AI 创意重排</p>
         <div className={css.actions}>
           <button className={css.primary} type="button" onClick={() => input.current?.click()} disabled={locked}>
             {loadingFiles ? <><LoaderCircle size={17} className={css.spin} />正在识别…</> : <><Upload size={17} />选择贴纸图片（可多选）</>}
           </button>
           <button type="button" disabled={locked} onClick={() => { void addFiles() }}>试用示例</button>
         </div>
-        <div className={css.hint}>支持批量拖入或按 <kbd>Ctrl</kbd> + <kbd>V</kbd> 粘贴 · PNG / JPG / WebP · 每次最多 {MAX_BATCH} 张</div>
-        <div className={css.localNote}><ShieldCheck size={15} />整齐网格/多行平铺图本机免费无损打乱；错综叠放图建议使用顶部 GPT 生图模型（自动静默清理促销角标）</div>
+        <div className={css.hint}>拖入或 <kbd>Ctrl</kbd> + <kbd>V</kbd> 粘贴 · PNG / JPG / WebP · 每次最多 {MAX_BATCH} 张</div>
         {error ? <p className={css.error} role="alert">{error}</p> : null}
       </div>
     ) : (
       <div className={css.layout}>
-        {/* 左侧：批量上传队列 + 自动分类标记 + 精简重排控制 */}
+        {/* 左侧：批量上传队列（独立滚动）+ 底部常驻开始重排栏 */}
         <aside className={css.form} aria-label="贴纸批量队列与设置">
+          <div className={css.formScroll}>
           <div className={css.section}>
             <div className={css.heading}>
               <h3><Layers size={16}/>已传原图（{items.length}/{MAX_BATCH}）</h3>
@@ -1145,9 +1214,6 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                 <h3><Sparkles size={16}/>AI 创意随机排版</h3>
                 <small>自动随机 · 批内不撞款</small>
               </div>
-              <small className={css.tip}>
-                人物与画风保持原样，每次自动从 12 种创意版式（银杏折扇、中空花环、新月弧形、蓬松云朵、复古拱门、斜向瀑布、星芒发散、蝴蝶结、心形等）中随机重塑构图；填写下方要求时则严格按你的要求排版。
-              </small>
               <label className={css.notesBox}>
                 <span>补充要求（可选）</span>
                 <input
@@ -1161,6 +1227,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
               </label>
             </div>
           )}
+          </div>
 
           <div className={css.dock}>
             {error ? <p className={css.error} role="alert">{error}</p> : null}
@@ -1176,11 +1243,6 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                   ? <><Sparkles size={16}/>{primaryLabel}</>
                   : <><Shuffle size={16}/>{primaryLabel}</>}
             </button>
-            <small className={css.dockHint}>
-              {aiItems.length > 0
-                ? '进几张出几张、整组归档为 1 条记录 · 叠放图建议在顶部选用 GPT 生图模型（自动去除促销角标）'
-                : '本机像素级切块重排，零失真、零额度消耗 · 点左栏「新创作」可随时开启下一组'}
-            </small>
           </div>
         </aside>
 
@@ -1196,9 +1258,11 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             </div>
           </div>
 
+          <div className={css.cardScroll}>
           {showBatchBanner ? (
             <div className={css.batchBanner}>
               <StudioProgressBar
+                theme="sticker"
                 mode="direct"
                 variant="banner"
                 phase="generating"
@@ -1208,6 +1272,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                 model={pendingRecord?.progress?.model}
                 done={aiDoneCount}
                 total={aiItems.length}
+                queuePosition={pendingRecord?.progress?.queuePosition}
                 stages={aiBatchStages}
               />
             </div>
@@ -1262,6 +1327,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                       items.length === 1 ? (
                         <div className={css.progressStage}>
                           <StudioProgressBar
+                            theme="sticker"
                             mode="direct"
                             variant="card"
                             phase={itemPhase}
@@ -1271,14 +1337,17 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                             model={pendingRecord?.progress?.model}
                             done={0}
                             total={1}
+                            queuePosition={item.liveQueuePosition ?? pendingRecord?.progress?.queuePosition}
                           />
                         </div>
                       ) : (
                         <div className={css.progressStage}>
                           <StudioTileProgress
+                            theme="sticker"
                             phase={itemPhase}
                             badge={layoutBadge}
                             startedAt={item.liveStartedAt ?? pendingRecord?.progress?.startedAt}
+                            queuePosition={item.liveQueuePosition ?? pendingRecord?.progress?.queuePosition}
                             runKey={`reorder-tile-${item.id}-${item.runNonce ?? 0}`}
                           />
                         </div>
@@ -1351,6 +1420,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                 </div>
               </section>
             })}
+          </div>
           </div>
         </article>
       </div>

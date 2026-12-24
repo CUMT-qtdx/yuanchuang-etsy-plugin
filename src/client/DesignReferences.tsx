@@ -5,7 +5,7 @@ import { referenceRoles } from '../etsy/creation-flow.ts'
 import css from './reference-studio.module.css'
 
 export interface ReferenceDraft { src: string; name: string; role: ReferenceRole; note: string; bytes?: number }
-export function DesignReferences(props: { active?: boolean; value: ReferenceDraft[]; onChange: (value: ReferenceDraft[]) => void; onError: (message: string) => void }): React.JSX.Element {
+export function DesignReferences(props: { active?: boolean; value: ReferenceDraft[]; onChange: (value: ReferenceDraft[]) => void; onError: (message: string) => void; registerDrop?: (handler: ((files: File[]) => void) | null) => void }): React.JSX.Element {
   const input = useRef<HTMLInputElement>(null), replacement = useRef<number>(), value = useRef(props.value), readingRef = useRef(false)
   const alive = useRef(true), operation = useRef(0), readers = useRef(new Set<FileReader>())
   useEffect(() => {
@@ -57,7 +57,14 @@ export function DesignReferences(props: { active?: boolean; value: ReferenceDraf
     window.addEventListener('paste', paste, true)
     return () => window.removeEventListener('paste', paste, true)
   })
-  return <div className={css.referenceBox} onDragOver={event => event.preventDefault()} onDrop={event => { event.preventDefault(); replacement.current = undefined; void load([...event.dataTransfer.files]) }}>
+  const loadRef = useRef(load)
+  loadRef.current = load
+  useEffect(() => {
+    if (!props.registerDrop) return
+    props.registerDrop(files => { replacement.current = undefined; void loadRef.current(files) })
+    return () => props.registerDrop?.(null)
+  }, [props.registerDrop])
+  return <div className={css.referenceBox} onDragOver={event => { event.preventDefault(); event.stopPropagation() }} onDrop={event => { event.preventDefault(); event.stopPropagation(); replacement.current = undefined; void load([...event.dataTransfer.files]) }}>
     <div className={css.sectionHeading}><strong>参考图片 <small>{props.value.length}/5</small></strong><button type="button" disabled={reading || props.value.length >= 5} onClick={() => { replacement.current = undefined; input.current?.click() }}>{reading ? '读取中…' : props.value.length ? '添加参考图' : '选择图片'}</button></div>
     <input ref={input} type="file" multiple accept="image/jpeg,image/png,image/webp" aria-label="参考图片" hidden onChange={event => { void load([...event.target.files ?? []]); event.target.value = '' }} />
     {!props.value.length ? <button className={css.referenceEmpty} type="button" disabled={reading} onClick={() => { replacement.current = undefined; input.current?.click() }}><ImagePlus size={28} strokeWidth={1.55} /><strong>拖入图片，或按 Ctrl + V 粘贴</strong><small>第一张是主体，还可添加局部、材质、配色或其他角度</small></button> : <div className={css.referenceList}>{props.value.map((item, index) => <div className={css.referenceRow} key={index} data-reference-item={index}>

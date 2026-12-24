@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { GenerateRequest, GenerationStage } from '../protocol.ts'
 import type { CharmSettings } from '../etsy/charm/options.ts'
 import type { HoopSettings } from '../etsy/hoop/options.ts'
+import type { LeatherSettings } from '../etsy/leather/options.ts'
 import type { GenerationMetadata } from '../metadata/generated.ts'
 import { ETSY_API, type CreationGroup, type EtsyProduct, type StageStatus } from '../etsy/types.ts'
 import type { AuxiliaryWorkroomId, WorkroomId } from '../studios/registry.ts'
@@ -14,6 +15,7 @@ export type Workroom = WorkroomId
 type CreativeKind = AuxiliaryWorkroomId
 interface HoopInput { settings: HoopSettings; subject?: string; craft?: string; reviseInstruction?: string }
 interface CharmInput { settings: CharmSettings; subject: string; craft?: string; reviseInstruction?: string }
+interface LeatherInput { settings: LeatherSettings; subject?: string; craft?: string; reviseInstruction?: string }
 export interface ReorderBatchPayloadItem {
   fileName: string
   engine: 'local-grid' | 'local-rows' | 'ai'
@@ -36,6 +38,7 @@ export interface StudioProgressStageSlot {
   status: StageStatus
   phase?: GenerationStage
   startedAt?: number
+  queuePosition?: number
 }
 export interface StudioProgressSnapshot {
   phase: GenerationStage
@@ -43,6 +46,7 @@ export interface StudioProgressSnapshot {
   done: number
   total: number
   model?: string
+  queuePosition?: number
   stages: StudioProgressStageSlot[]
 }
 export interface ReorderBatchSlotRecord {
@@ -55,6 +59,7 @@ export interface ReorderBatchSlotRecord {
   status: StageStatus
   phase?: GenerationStage
   startedAt?: number
+  queuePosition?: number
   url?: string
   metadata?: GenerationMetadata
   error?: string
@@ -66,12 +71,14 @@ export interface StudioRecord {
   groupId?: string
   settings?: HoopSettings
   charmSettings?: CharmSettings
+  leatherSettings?: LeatherSettings
   reorderLayout?: ReorderOptions
   reorderBatch?: ReorderBatchSlotRecord[]
   subject?: string
   craft?: string
   images: Array<{ url: string; metadata?: GenerationMetadata }>
   pending: boolean
+  queuedOnly?: boolean
   progress?: StudioProgressSnapshot
   error?: string
 }
@@ -83,9 +90,12 @@ interface StudioProps<Input> {
   download: (url: string, name: string) => Promise<void>
   downloadBatch?: (items: Array<{ url: string; name: string }>) => Promise<void>
   onSelectRecord?: (id: string) => void
+  /** 右侧创作设置底部嵌入的共享模型与分辨率选择区（羊毛毡 / 绣绷 / 挂饰统一使用）。 */
+  modelDock?: React.ReactNode
 }
 export type CreativeStudioProps = StudioProps<HoopInput> & { openRecord?: { id: string } }
 export type CharmStudioProps = StudioProps<CharmInput> & { openRecord?: { id: string } }
+export type LeatherStudioProps = StudioProps<LeatherInput> & { openRecord?: { id: string } }
 export type ReorderStudioProps = StudioProps<ReorderInput> & {
   openRecord?: { id: string }
   regenerateSlot?: (input: ReorderSlotRegenerateInput) => Promise<StudioRecord>
@@ -112,8 +122,15 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
   const total = Math.max(1, product.images.length)
   const done = product.images.filter(item => item.generation.status === 'completed' && item.files.length > 0).length
   const runningImages = product.images.filter(item => item.generation.status === 'running')
-  const phase: GenerationStage = runningImages.length > 0
-    ? runningImages.reduce<GenerationStage>((best, item) => {
+  const activelyExecuting = runningImages.filter(item => !(item.generation.queuePosition && item.generation.queuePosition > 0))
+  const minQueuePos = product.images.reduce<number | undefined>((min, item) => {
+    const pos = item.generation.queuePosition
+    if (!pos || pos <= 0) return min
+    return min === undefined || pos < min ? pos : min
+  }, undefined)
+  const queuedOnly = pending && activelyExecuting.length === 0 && (minQueuePos ?? 0) > 0
+  const phase: GenerationStage = activelyExecuting.length > 0
+    ? activelyExecuting.reduce<GenerationStage>((best, item) => {
       const cur = item.generation.phase ?? 'generating'
       return STAGE_RANK[cur] > STAGE_RANK[best] ? cur : best
     }, 'queued')
@@ -129,6 +146,7 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
     status: item.generation.status,
     phase: item.generation.phase,
     startedAt: item.generation.startedAt,
+    queuePosition: item.generation.queuePosition,
   }))
   const reorderBatch: ReorderBatchSlotRecord[] | undefined = job?.kind === 'reorder' && job.batch?.length
     ? job.batch.map((slot, i) => {
@@ -144,6 +162,7 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
         status: img?.generation.status ?? 'failed',
         phase: img?.generation.phase,
         startedAt: img?.generation.startedAt,
+        queuePosition: img?.generation.queuePosition,
         url: file ? studioAsset(product.id, file) : undefined,
         metadata: img?.metadata,
         error: img?.generation.error,
@@ -155,27 +174,36 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
     groupId: product.groupId,
     settings: job?.kind === 'hoop' ? job.settings : undefined,
     charmSettings: job?.kind === 'charm' ? job.settings : undefined,
+    leatherSettings: job?.kind === 'leather' ? job.settings : undefined,
     reorderLayout: job?.kind === 'reorder' ? job.layout : undefined,
     reorderBatch,
-    subject: job?.kind === 'reorder' || job?.hasSubject ? ref(0) : undefined,
+    subject: job?.kind === 'reorder' || (job?.kind === 'leather' ? job.hasBase : job?.hasSubject) ? ref(0) : undefined,
     craft: job?.kind === 'hoop' && job.hasCraft
       ? ref(job.hasSubject ? 1 : 0)
       : job?.kind === 'charm' && job.hasDetail
         ? ref(1)
-        : undefined,
-    images, pending,
-    progress: { phase, startedAt, done, total, model: product.request.model, stages },
+        : job?.kind === 'leather' && job.hasPattern
+          ? ref(job.hasBase ? 1 : 0)
+          : undefined,
+    images, pending, queuedOnly,
+    progress: { phase, startedAt, done, total, model: product.request.model, queuePosition: minQueuePos, stages },
     error: [...new Set([...errors, ...product.errors])].join(' · ') || (product.cancelled ? '任务已停止' : undefined),
   }
 }
 
 const download = (url: string, name: string): Promise<void> => downloadImages([{ url, name }])
 const downloadBatch = (items: Array<{ url: string; name: string }>): Promise<void> => downloadImages(items)
-const delay = (ms: number): Promise<void> => new Promise(resolve => setTimeout(resolve, ms))
 
-type CreativeInput<K extends CreativeKind> = K extends 'hoop' ? HoopInput : K extends 'charm' ? CharmInput : ReorderInput
+type CreativeInput<K extends CreativeKind> =
+  K extends 'hoop' ? HoopInput
+    : K extends 'charm' ? CharmInput
+      : K extends 'leather' ? LeatherInput
+        : ReorderInput
 
-/** 只有提交动作会创建任务。重开页面、切换工作台、短时断线只回读档案。 */
+/**
+ * 只有提交动作会创建任务。重开页面、切换工作台、短时断线只回读档案。
+ * 支持同工作台多任务并发：提交建档成功后立即解锁，允许用户在等待时随时新建下一单并行生图。
+ */
 export function useCreativeStudio<K extends CreativeKind>(
   kind: K,
   active: boolean,
@@ -188,15 +216,20 @@ export function useCreativeStudio<K extends CreativeKind>(
   const [groups, setGroups] = useState<CreationGroup[]>([])
   const [nameNotice, setNameNotice] = useState('')
   const [submitting, setSubmitting] = useState(false), [warning, setWarning] = useState('')
-  const locked = useRef(false), mounted = useRef(true), epoch = useRef(0), namesSynced = useRef(false)
+  const submittingLock = useRef(false), mounted = useRef(true), epoch = useRef(0), namesSynced = useRef(false)
   const onCreatedRef = useRef(onCreated); onCreatedRef.current = onCreated
+  const hasPending = history.some(item => item.pending)
+
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
+
   const accept = (record: StudioRecord): void => {
     epoch.current++
     if (mounted.current) setHistory(list => [record, ...list.filter(item => item.id !== record.id)])
   }
+
+  // 只要当前页激活或本工作台仍有后台并发任务在跑，就持续温和同步最新状态与排队进度。
   useEffect(() => {
-    if (!active || submitting) return
+    if (!active && !hasPending) return
     let stopped = false, timer: ReturnType<typeof setTimeout>
     const sync = async (): Promise<void> => {
       const before = epoch.current
@@ -204,9 +237,14 @@ export function useCreativeStudio<K extends CreativeKind>(
         const localNames = readLocalNames()
         const [rawList, rawGroups] = await Promise.all([
           etsyCall<EtsyProduct[]>('creative-list', { kind }),
-          etsyCall<CreationGroup[]>('groups', { scope: kind }).catch(() => undefined),
+          active ? etsyCall<CreationGroup[]>('groups', { scope: kind }).catch(() => undefined) : Promise.resolve(undefined),
         ])
-        if (stopped || before !== epoch.current || locked.current) return
+        if (stopped) return
+        if (before !== epoch.current) {
+          // 同步途中刚刚提交了新任务或做了改名/删改，稍后重拉一次避免旧快照覆盖新状态。
+          timer = setTimeout(sync, 350)
+          return
+        }
         const next = rawList.map(item => studioRecord(withLocalName(item, localNames)))
         setHistory(next); setWarning('')
         if (Array.isArray(rawGroups)) setGroups(rawGroups)
@@ -220,37 +258,25 @@ export function useCreativeStudio<K extends CreativeKind>(
             }
           })()
         }
-        if (next.some(item => item.pending)) timer = setTimeout(sync, 1500)
+        if (next.some(item => item.pending)) {
+          timer = setTimeout(sync, active ? 750 : 2000)
+        }
       } catch (error) {
-        if (!stopped) { setWarning(error instanceof Error ? error.message : '历史记录读取失败'); timer = setTimeout(sync, 5000) }
+        if (!stopped) {
+          setWarning(error instanceof Error ? error.message : '历史记录读取失败')
+          timer = setTimeout(sync, 5000)
+        }
       }
     }
     void sync()
     return () => { stopped = true; clearTimeout(timer) }
-  }, [active, submitting, kind])
-
-  const pollUntilSettled = async (product: EtsyProduct, notifyCreated: boolean): Promise<StudioRecord> => {
-    let record = studioRecord(withLocalName(product)), failures = 0
-    accept(record)
-    if (notifyCreated) onCreatedRef.current?.(record.id)
-    while (record.pending && mounted.current) {
-      await delay(750)
-      if (!mounted.current) break
-      try {
-        record = studioRecord(withLocalName(await etsyCall<EtsyProduct>('get', { id: product.id })))
-        failures = 0; accept(record)
-      } catch {
-        if (++failures >= 4) throw new Error('暂时无法读取任务进度。恢复连接后请查看历史，已提交的任务不会重发。')
-      }
-    }
-    return record
-  }
+  }, [active, hasPending, kind])
 
   const generate = async (input: CreativeInput<K>): Promise<StudioRecord> => {
     if (blocked) throw new Error('模型设置正在保存，请稍候')
     if (issue) throw new Error(issue)
-    if (locked.current || history.some(item => item.pending)) throw new Error('当前工作台还有一项任务进行中')
-    locked.current = true; setSubmitting(true); setWarning('')
+    if (submittingLock.current) throw new Error('正在提交上一项请求，请稍候片刻')
+    submittingLock.current = true; setSubmitting(true); setWarning('')
     try {
       const key = crypto.randomUUID()
       let product: EtsyProduct
@@ -263,11 +289,13 @@ export function useCreativeStudio<K extends CreativeKind>(
         if (!saved) throw new Error('提交结果尚未确认，请先查看历史记录，避免重复扣费。')
         product = saved
       }
-      const record = await pollUntilSettled(product, true)
-      if (!record.images.length && !record.reorderBatch?.length) throw new Error(record.error || '暂未收到成品，请查看历史记录')
+      const record = studioRecord(withLocalName(product))
+      accept(record)
+      onCreatedRef.current?.(record.id)
+      // 建档成功即返回：后台统一轮询驱动实时进度，允许用户在等待时立即新建下一单并发生成。
       return record
     } finally {
-      locked.current = false
+      submittingLock.current = false
       if (mounted.current) setSubmitting(false)
     }
   }
@@ -275,14 +303,15 @@ export function useCreativeStudio<K extends CreativeKind>(
   const regenerateSlot = async (input: ReorderSlotRegenerateInput): Promise<StudioRecord> => {
     if (blocked) throw new Error('模型设置正在保存，请稍候')
     if (issue) throw new Error(issue)
-    if (locked.current || history.some(item => item.pending)) throw new Error('当前工作台还有一项任务进行中')
-    locked.current = true; setSubmitting(true); setWarning('')
+    if (submittingLock.current) throw new Error('正在提交上一项请求，请稍候片刻')
+    submittingLock.current = true; setSubmitting(true); setWarning('')
     try {
       const product = await etsyCall<EtsyProduct>('creative-reorder-slot', { ...input, generation: request })
-      const record = await pollUntilSettled(product, false)
+      const record = studioRecord(withLocalName(product))
+      accept(record)
       return record
     } finally {
-      locked.current = false
+      submittingLock.current = false
       if (mounted.current) setSubmitting(false)
     }
   }
@@ -332,7 +361,8 @@ export function useCreativeStudio<K extends CreativeKind>(
   }
   return {
     active, change, rename, groups, nameNotice, createGroup, renameGroup, deleteGroup, moveGroup,
-    busy: blocked || submitting || history.some(item => item.pending),
+    busy: blocked || submitting,
+    runningCount: history.filter(item => item.pending).length,
     history, download, downloadBatch, generate, regenerateSlot, warning,
   }
 }

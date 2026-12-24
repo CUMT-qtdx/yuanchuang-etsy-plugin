@@ -1,0 +1,465 @@
+.horizontalCard,
+.compactCard {
+  --gp-bg: #fffcf7;
+  --gp-card: #fffefb;
+  --gp-green: #174c38;
+  --gp-orange: #d85a16;
+  --gp-muted: #858581;
+  --gp-hint-bg: #fff3e6;
+  --gp-border: #e8dfd3;
+  --gp-dash: #d7be94;
+  --gp-danger: #b93a2b;
+  --gp-danger-bg: #fdeeea;
+
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  border-radius: 14px;
+  border: 1px solid var(--gp-border);
+  background: var(--gp-card);
+  box-shadow: 0 4px 16px rgba(48, 36, 20, 0.05);
+  color: var(--gp-green);
+  font: 13px/1.45 "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  text-align: left;
+  container-type: inline-size;
+}
+
+.horizontalCard *,
+.compactCard * {
+  box-sizing: border-box;
+}
+
+/* 01 横向完整版（整体高度紧凑控制在 ~136-162px） */
+.horizontalCard {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 13px 16px 12px;
+}
+
+.hHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.hTitleRow,
+.hTools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.hTitle {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--gp-green);
+  letter-spacing: -0.01em;
+  line-height: 1.3;
+}
+
+.hSub {
+  font-size: 12.5px;
+  color: #5c635f;
+  font-variant-numeric: tabular-nums;
+}
+
+.sep {
+  color: #d6ccbe;
+  font-size: 12px;
+  user-select: none;
+}
+
+.hClock {
+  font-size: 12.5px;
+  color: #5a615d;
+  font-variant-numeric: tabular-nums;
+}
+
+.detailToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 0 !important;
+  border-radius: 6px;
+  background: transparent !important;
+  color: #54605a;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.detailToggle:hover {
+  background: #f5efe6 !important;
+  color: var(--gp-green);
+}
+.chevOpen {
+  transform: rotate(180deg);
+}
+
+.stopBtn {
+  padding: 4px 11px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--gp-green) 48%, var(--gp-border)) !important;
+  background: var(--gp-card) !important;
+  color: var(--gp-green);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.stopBtn:hover {
+  background: #fdf0ec !important;
+  border-color: #d4796a !important;
+  color: var(--gp-danger);
+}
+
+.hTrackRow {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+}
+
+.hPercentCol {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  min-width: 56px;
+  line-height: 1.1;
+}
+
+.hPercent {
+  font-size: 21px;
+  font-weight: 750;
+  color: var(--gp-green);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.hPercentLabel {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--gp-muted);
+  white-space: nowrap;
+}
+
+/* 真实材质轨道容器（保留充足垂直呼吸空间以承载指针与奶橘猫） */
+.railArea {
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 13px 16px 9px 4px;
+}
+
+.compactCard .railArea {
+  padding: 11px 12px 7px 2px;
+}
+
+.trackShell {
+  position: relative;
+  width: 100%;
+  height: var(--gp-track-h, 13px);
+}
+
+.dashedLine {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 50%;
+  height: 0;
+  transform: translateY(-50%);
+  border-top: 2px dashed var(--gp-dash);
+  pointer-events: none;
+}
+
+.materialTrack {
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: var(--gp-track-h, 13px);
+  transform: translateY(-50%);
+  background-repeat: repeat-x;
+  background-position: left center;
+  background-size: auto 100%;
+  border-radius: 3px;
+  transition: width 480ms cubic-bezier(0.22, 1, 0.36, 1);
+  filter: drop-shadow(0 2px 3px rgba(62, 42, 18, 0.14));
+  pointer-events: none;
+}
+
+.pointerHolder {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
+  transition: left 480ms cubic-bezier(0.22, 1, 0.36, 1);
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+}
+
+.pointerImg {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  filter: drop-shadow(0 3px 5px rgba(52, 34, 14, 0.22));
+  will-change: transform;
+}
+
+/* 五主题指针克制细腻动效（完成或暂停时自然停止） */
+.pointerImg[data-motion='roll'] {
+  transform: rotate(var(--gp-roll-deg, 0deg));
+  transition: transform 480ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.pointerImg[data-motion='stitch'][data-running='true'] {
+  animation: gp-stitch 1.75s ease-in-out infinite;
+  transform-origin: 28% 55%;
+}
+
+.pointerImg[data-motion='peel'][data-running='true'] {
+  animation: gp-peel 2.1s ease-in-out infinite;
+  transform-origin: 35% 55%;
+}
+
+.pointerImg[data-motion='swing'] {
+  transform-origin: 50% 10%;
+}
+.pointerImg[data-motion='swing'][data-running='true'] {
+  animation: gp-swing 2.4s ease-in-out infinite;
+}
+
+.pointerImg[data-motion='stamp'] {
+  transform-origin: 50% 88%;
+}
+.pointerImg[data-motion='stamp'][data-running='true'] {
+  animation: gp-stamp 1.9s ease-in-out infinite;
+}
+
+@keyframes gp-stitch {
+  0%, 100% { transform: translate(0, 0) rotate(0deg); }
+  38% { transform: translate(2px, -2.5px) rotate(-5deg); }
+  68% { transform: translate(-1px, 2px) rotate(3.5deg); }
+}
+
+@keyframes gp-peel {
+  0%, 100% { transform: translateY(0) rotate(0deg) scale(1); }
+  50% { transform: translateY(-2.5px) rotate(-4deg) scale(1.04); }
+}
+
+@keyframes gp-swing {
+  0%, 100% { transform: rotate(-6deg); }
+  50% { transform: rotate(6deg); }
+}
+
+@keyframes gp-stamp {
+  0%, 100% { transform: translateY(-4px) scale(1); }
+  42% { transform: translateY(2.5px) scale(0.98, 1.02); }
+  58% { transform: translateY(2.5px) scale(1.01, 0.99); }
+}
+
+/* 五阶段纯文字行（绝不加圆点、数字或图标） */
+.stageLabels {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stageLabel {
+  text-align: center;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--gp-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.stageLabel:first-child { text-align: left; }
+.stageLabel:last-child { text-align: right; }
+
+.stageLabel[data-state='done'] {
+  color: var(--gp-green);
+  font-weight: 600;
+}
+
+.stageLabel[data-state='active'] {
+  color: var(--gp-orange);
+  font-weight: 700;
+}
+
+.stageLabel[data-state='active'] span {
+  display: inline-block;
+  animation: gp-text-breathe 2.2s ease-in-out infinite;
+}
+
+.stageLabel[data-state='failed'] {
+  color: var(--gp-danger);
+  font-weight: 700;
+}
+
+@keyframes gp-text-breathe {
+  0%, 100% { opacity: 0.78; }
+  50% { opacity: 1; }
+}
+
+/* 浅暖色状态提示区 */
+.hintBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 12px;
+  border-radius: 9px;
+  background: var(--gp-hint-bg);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.hintBar[data-tone='error'] {
+  background: var(--gp-danger-bg);
+}
+
+.hintText {
+  color: #a94711;
+  font-weight: 600;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.hintBar[data-tone='error'] .hintText {
+  color: var(--gp-danger);
+}
+
+.hintMeta {
+  color: #7c6751;
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  margin-left: auto;
+}
+
+/* 详情展开抽屉 */
+.detailDrawer {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 14px;
+  padding: 9px 12px;
+  border-radius: 9px;
+  border: 1px dashed var(--gp-border);
+  background: var(--gp-bg);
+  font-size: 11.5px;
+}
+.detailDrawer > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.detailDrawer span { color: var(--gp-muted); flex: none; }
+.detailDrawer strong {
+  color: var(--gp-green);
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 02 紧凑卡片版 */
+.compactCard {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 7px;
+  padding: 12px 13px;
+  box-shadow: 0 3px 12px rgba(48, 36, 20, 0.05);
+}
+
+.compactHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.compactTitle {
+  font-size: 14.5px;
+  font-weight: 700;
+  color: var(--gp-green);
+  line-height: 1.25;
+}
+
+.compactMetrics {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+  margin-left: auto;
+}
+
+.compactClock {
+  font-size: 11.5px;
+  color: #6a6d68;
+}
+
+.compactPercent {
+  font-size: 17px;
+  font-weight: 750;
+  color: var(--gp-green);
+  line-height: 1;
+}
+
+.compactCard .stageLabels {
+  gap: 2px;
+}
+
+.compactCard .stageLabel {
+  font-size: 10.5px;
+}
+
+.compactCard .hintBar {
+  padding: 6px 10px;
+  font-size: 11.5px;
+}
+
+@container (max-width: 480px) {
+  .horizontalCard { padding: 11px 12px; gap: 7px; }
+  .hTitle { font-size: 14px; }
+  .hPercent { font-size: 18px; }
+  .stageLabel { font-size: 11px; }
+  .detailDrawer { grid-template-columns: minmax(0, 1fr); }
+}
+
+@container (max-width: 280px) {
+  .compactCard { padding: 10px 10px; }
+  .compactTitle { font-size: 13px; }
+  .compactPercent { font-size: 15px; }
+  .compactCard .stageLabel { font-size: 9.5px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .materialTrack,
+  .pointerHolder,
+  .pointerImg {
+    transition: none;
+    animation: none !important;
+  }
+  .stageLabel[data-state='active'] span {
+    animation: none;
+  }
+}

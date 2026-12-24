@@ -1,0 +1,450 @@
+/* 彩蛋装饰层默认完全透传指针事件，仅角色本体与物理图标接收互动 */
+.catTrackOverlay {
+  position: absolute;
+  left: 4px;
+  right: 16px;
+  top: -20px;
+  height: 44px;
+  pointer-events: none;
+  z-index: 6;
+  overflow: visible;
+}
+
+.catSpriteBtn {
+  position: absolute;
+  bottom: 0;
+  padding: 0;
+  margin: 0;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  pointer-events: auto;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  outline: none;
+}
+
+.catSpriteBtn:hover {
+  background: transparent !important;
+}
+
+.spriteFrame {
+  display: block;
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+  pointer-events: none;
+  filter: drop-shadow(0 2px 2px rgba(48, 30, 14, 0.2));
+}
+
+.fxZzz {
+  position: absolute;
+  top: -16px;
+  right: -6px;
+  width: 24px;
+  height: 21px;
+  image-rendering: pixelated;
+  pointer-events: none;
+  animation: ee-zzz 1.8s ease-in-out infinite;
+}
+
+.fxPop {
+  position: absolute;
+  top: -18px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 16px;
+  height: 21px;
+  image-rendering: pixelated;
+  pointer-events: none;
+  animation: ee-pop 0.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.pawPrint {
+  position: absolute;
+  bottom: 2px;
+  width: 14px;
+  height: 14px;
+  margin-left: -7px;
+  image-rendering: pixelated;
+  pointer-events: none;
+  animation: ee-paw-fade 1.1s ease-out forwards;
+}
+
+@keyframes ee-zzz {
+  0% { transform: translate(0, 4px) scale(0.85); opacity: 0; }
+  35% { opacity: 1; }
+  100% { transform: translate(6px, -10px) scale(1.06); opacity: 0; }
+}
+
+@keyframes ee-pop {
+  0% { transform: translate(-50%, 6px) scale(0.5); opacity: 0; }
+  65% { transform: translate(-50%, -3px) scale(1.12); opacity: 1; }
+  100% { transform: translate(-50%, 0) scale(1); opacity: 1; }
+}
+
+@keyframes ee-paw-fade {
+  0% { opacity: 0.85; transform: scale(1); }
+  100% { opacity: 0; transform: scale(0.75); }
+}
+
+/* 彩蛋二：右下角小熊（抓猫联动时自动贴靠到睡觉小猫所在进度条旁） */
+.bearStage {
+  position: fixed;
+  right: 22px;
+  bottom: 0;
+  z-index: 10050;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+  font: 13px/1.5 "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+}
+
+.bearStage[data-docked='linkage'] {
+  transform: translateY(-100%);
+  align-items: center;
+}
+
+.bearStage[data-docked='linkage'] .bubbleTail {
+  right: auto;
+  left: 50%;
+  margin-left: -5px;
+}
+
+.bearBubble {
+  position: relative;
+  max-width: 248px;
+  padding: 9px 13px;
+  border-radius: 13px;
+  background: #fffefb;
+  border: 1px solid #e8dfd3;
+  color: #174c38;
+  font-size: 12.5px;
+  font-weight: 600;
+  box-shadow: 0 8px 22px rgba(42, 30, 18, 0.14);
+  pointer-events: auto;
+  animation: ee-bubble-in 0.22s ease-out;
+}
+
+.bearBubble[data-mood='linkage'] {
+  background: #fff3e6;
+  border-color: #e6b891;
+  color: #a4410d;
+}
+
+.bubbleTail {
+  position: absolute;
+  right: 34px;
+  bottom: -6px;
+  width: 11px;
+  height: 11px;
+  background: inherit;
+  border-right: 1px solid #e8dfd3;
+  border-bottom: 1px solid #e8dfd3;
+  transform: rotate(45deg);
+}
+
+.bearBubble[data-mood='linkage'] .bubbleTail {
+  border-color: #e6b891;
+}
+
+.bearSpriteBtn {
+  padding: 0;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  pointer-events: auto;
+  display: block;
+  line-height: 0;
+  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.bearSpriteBtn:hover {
+  transform: translateY(-2px);
+}
+
+.bearStage[data-easter-bear='exit'] .bearSpriteBtn {
+  transform: translateY(48px);
+  opacity: 0;
+}
+
+@keyframes ee-bubble-in {
+  from { opacity: 0; transform: translateY(8px) scale(0.96); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+/* 圣诞节克制像素雪花 */
+.snowLayer {
+  position: fixed;
+  inset: 0;
+  z-index: 10035;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.snowflake {
+  position: absolute;
+  top: -24px;
+  image-rendering: pixelated;
+  opacity: 0.85;
+  animation-name: ee-snow-fall;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+}
+
+@keyframes ee-snow-fall {
+  0% { transform: translate3d(0, 0, 0) rotate(0deg); opacity: 0; }
+  12% { opacity: 0.88; }
+  88% { opacity: 0.78; }
+  100% { transform: translate3d(28px, 102vh, 0) rotate(180deg); opacity: 0; }
+}
+
+/* 彩蛋三：重力失控物理副本层 */
+.gravityLayer {
+  position: fixed;
+  inset: 0;
+  z-index: 10060;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.gravityHint {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 5px 14px;
+  border-radius: 999px;
+  background: rgba(23, 76, 56, 0.92);
+  color: #fffcf7;
+  font: 600 12px/1.4 "Microsoft YaHei UI", system-ui, sans-serif;
+  box-shadow: 0 6px 18px rgba(18, 48, 36, 0.26);
+  pointer-events: none;
+}
+
+.gravityItem {
+  position: fixed;
+  top: 0;
+  left: 0;
+  pointer-events: auto;
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+  object-fit: contain;
+  filter: drop-shadow(0 8px 14px rgba(48, 34, 18, 0.28));
+  will-change: transform;
+}
+
+.gravityItem:active {
+  cursor: grabbing;
+}
+
+/* 仅开发/本地测试模式可见的彩蛋调试浮窗（避开左侧 DSH 头像栏，正式上线自动隐藏） */
+.debugRoot {
+  position: fixed;
+  left: 236px;
+  bottom: 14px;
+  z-index: 10045;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  pointer-events: none;
+  font: 12px/1.4 "Microsoft YaHei UI", system-ui, sans-serif;
+}
+
+@media (max-width: 880px) {
+  .debugRoot {
+    left: 14px;
+  }
+}
+
+.debugFab {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid #d6ccbe;
+  background: rgba(255, 254, 251, 0.94);
+  color: #174c38;
+  font: 600 11.5px/1.3 "Microsoft YaHei UI", system-ui, sans-serif;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(32, 26, 18, 0.12);
+}
+
+.debugFab:hover {
+  background: #fff3e6;
+  border-color: #d85a16;
+  color: #b4460d;
+}
+
+.debugPanel {
+  pointer-events: auto;
+  width: 312px;
+  max-width: calc(100vw - 32px);
+  padding: 11px 12px;
+  border-radius: 13px;
+  border: 1px solid #e2d8c9;
+  background: #fffefb;
+  color: #174c38;
+  box-shadow: 0 12px 32px rgba(28, 22, 14, 0.18);
+  display: grid;
+  gap: 9px;
+}
+
+.debugHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.debugHead strong {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+}
+
+.debugHead button,
+.debugSimHead button {
+  border: 0;
+  background: transparent;
+  color: #7c7f7a;
+  cursor: pointer;
+  padding: 2px;
+  display: grid;
+  place-items: center;
+}
+
+.debugRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.debugSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.debugGroup {
+  display: grid;
+  gap: 5px;
+}
+
+.debugGroup small {
+  font-size: 11px;
+  color: #7e7b74;
+  font-weight: 600;
+}
+
+.debugBtns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.debugBtns button,
+.debugHolidayRow button,
+.debugPctRow button {
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid #e2d8c9;
+  background: #faf6ef;
+  color: #174c38;
+  font: 550 11.5px/1.3 "Microsoft YaHei UI", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.debugBtns button:hover,
+.debugHolidayRow button:hover,
+.debugPctRow button:hover {
+  background: #fff3e6;
+  border-color: #d85a16;
+  color: #b4460d;
+}
+
+.debugHolidayRow {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.debugHolidayRow select {
+  flex: 1;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 7px;
+  border: 1px solid #e2d8c9;
+  background: #fff;
+  color: #174c38;
+  font: inherit;
+}
+
+.debugFoot {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+  border-top: 1px solid #efe7db;
+}
+
+.clearBtn {
+  padding: 4px 10px;
+  border-radius: 7px;
+  border: 1px solid #e5bfb7;
+  background: #fdeeea;
+  color: #b4392a;
+  font: 600 11.5px/1.3 "Microsoft YaHei UI", system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.debugSimStage {
+  pointer-events: auto;
+  width: min(560px, calc(100vw - 32px));
+  padding: 10px 12px;
+  border-radius: 13px;
+  border: 1px solid #e2d8c9;
+  background: #fffcf7;
+  box-shadow: 0 12px 32px rgba(28, 22, 14, 0.16);
+  display: grid;
+  gap: 8px;
+}
+
+.debugSimHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11.5px;
+  font-weight: 650;
+  color: #174c38;
+}
+
+.debugPctRow {
+  display: flex;
+  gap: 5px;
+}
+
+.debugPctRow button[aria-pressed='true'] {
+  background: #174c38;
+  border-color: #174c38;
+  color: #fff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fxZzz,
+  .fxPop,
+  .pawPrint,
+  .snowflake {
+    animation: none !important;
+  }
+}

@@ -28,6 +28,8 @@ import { OPEN_IMAGE_GEN_CONFIG_EVENT, takeImageGenConfigSection } from './config
 import { Select } from './Select.tsx'
 import css from './settings-card.module.css'
 import { imageChannelConfigured } from './channel-readiness.ts'
+import { broadcastEasterEggsEnabled, EASTER_EGGS_TOGGLE_EVENT } from './easter-eggs/EasterEggManager.tsx'
+import { readEasterEggsEnabled } from './easter-eggs/easter-eggs.config.ts'
 
 /** The global (non-channel) fields this card's staged form edits. */
 export interface ImageGenSettings {
@@ -363,6 +365,12 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
   const [promptApiOpen, setPromptApiOpen] = useState(false)
   const [storageTesting, setStorageTesting] = useState(false)
   const [storageTestResult, setStorageTestResult] = useState<string | null>(null)
+  const [easterEggsEnabled, setEasterEggsEnabled] = useState<boolean>(() => readEasterEggsEnabled())
+  useEffect(() => {
+    const sync = (): void => setEasterEggsEnabled(readEasterEggsEnabled())
+    window.addEventListener(EASTER_EGGS_TOGGLE_EVENT, sync)
+    return () => window.removeEventListener(EASTER_EGGS_TOGGLE_EVENT, sync)
+  }, [])
   const [skillProbing, setSkillProbing] = useState(false)
   const [skillProbeResult, setSkillProbeResult] = useState<string | null>(null)
   const [subscriptionStatus, setSubscriptionStatus] = useState<SubscriptionStatusMap>(() => ({
@@ -1181,6 +1189,25 @@ export function ImageGenSettingsSurface(props: ImageGenSettingsSurfaceProps & { 
         onEdit={(text) => { props.edit('allowAgentImageGeneration', text) }}
         onReset={() => { props.resetField('allowAgentImageGeneration') }}
       />
+      <div className={css.field}>
+        <div className={css.head}>
+          <label className={css.label} htmlFor="dsh-imagegen-settings-easter-eggs">工作室彩蛋</label>
+        </div>
+        <Select
+          id="dsh-imagegen-settings-easter-eggs"
+          className={css.select}
+          value={easterEggsEnabled ? 'true' : 'false'}
+          onChange={(value) => {
+            const next = value !== 'false'
+            setEasterEggsEnabled(next)
+            broadcastEasterEggsEnabled(next)
+          }}
+        >
+          <option value="true">开启（默认）</option>
+          <option value="false">关闭</option>
+        </Select>
+        <p className={css.hint}>开启后偶发进度条奶橘猫及隐藏互动彩蛋；关闭后立即清理全部彩蛋并保存在本地。</p>
+      </div>
       </SettingsGroup>
       <div className={css.footer}>
         <span className={css.footerStatus} data-state={state.dirty ? 'dirty' : 'saved'} role="status">

@@ -1,4 +1,4 @@
-// 四工作台（羊毛毡 / 绣绷 / 贴纸排版 / 挂饰）使用同一个真实工作流和 HTTP 路由，只替换外部模型与更新源。
+// 五工作台（羊毛毡 / 绣绷 / 贴纸排版 / 挂饰 / 皮革雕刻）使用同一个真实工作流和 HTTP 路由，覆盖并发建单、陈列台拖拽排序与默认首页持久化。
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
@@ -14,8 +14,10 @@ const out = process.env.STUDIO_EVIDENCE || join(root, 'screens')
 await mkdir(out, { recursive: true })
 const paths = [], errors = [], calls = []
 const demo = process.env.STUDIO_PREVIEW_JPEG ? await readFile(process.env.STUDIO_PREVIEW_JPEG) : undefined
+let generationDelayMs = 120
 const f = fixture(root, { generationDelay: 120, generate: async req => {
   calls.push(req)
+  if (generationDelayMs > 120) await new Promise(resolve => setTimeout(resolve, generationDelayMs - 120))
   if (demo && req.prompt.includes('embroidery hoop')) return { images: [{ mime: 'image/jpeg', b64: demo.toString('base64') }] }
   return { images: [{ mime: 'image/png', b64: mockDesignImage(1).toString('base64') }] }
 } })
@@ -53,7 +55,7 @@ try {
   const button = name => page.getByRole('button', { name, exact: true })
   const capture = async name => { await page.screenshot({ path: join(out, name + '.png'), animations: 'disabled' }) }
   await tab('felt').waitFor()
-  assert.equal(await page.locator('[data-studio-tab]').count(), 4)
+  assert.equal(await page.locator('[data-studio-tab]').count(), 5)
   assert.equal(await page.locator('[data-studio-version]').textContent(), PLUGIN_VERSION)
   await page.locator('[data-studio-models] summary').filter({ hasText: 'mock-image' }).waitFor()
   await capture('羊毛毡')
@@ -198,11 +200,52 @@ try {
   await page.locator('[data-actual-size]').waitFor()
   assert.equal(await page.locator('[role="dialog"]').count(), 0)
 
-  // 响应式 4 档宽度验证 4 个工作台零横向溢出
+  // 5. 验证第五占位工作台「皮革雕刻」
+  await tab('leather').click()
+  await page.locator('[data-leather-studio]').waitFor()
+  await capture('皮革雕刻-预告页')
+
+  // 6. 验证等待期间可以立刻新建并发任务（绣绷提交 1 单后不等待完成，立即点「+ 新创作」提交第 2 单）
+  generationDelayMs = 650
+  await tab('hoop').click()
+  await page.locator('[data-studio-new="hoop"]').click()
+  await page.getByLabel('绣绷图案描述').fill('并发任务一：浅黄小鸭')
+  await page.locator('[data-hoop-generate]').click()
+  await page.locator('[data-studio-progress]').first().waitFor()
+  assert.equal(await page.locator('[data-studio-new="hoop"]').isDisabled(), false, '任务进行中「+ 新创作」必须保持可点')
+  await page.locator('[data-studio-new="hoop"]').click()
+  await page.getByLabel('绣绷图案描述').fill('并发任务二：白耳小兔')
+  assert.equal(await page.locator('[data-hoop-generate]').isDisabled(), false, '新建草稿应立即允许提交第二个并发任务')
+  await page.locator('[data-hoop-generate]').click()
+  await f.workflow.idle()
+  await page.waitForFunction(() => document.querySelectorAll('[data-creation-history="hoop"] [data-creation-project]').length === 3)
+  generationDelayMs = 120
+
+  // 7. 验证顶部微缩陈列台拖拽排序 + 首位成为下次默认首页
+  const charmBox = await tab('charm').boundingBox()
+  const feltBox = await tab('felt').boundingBox()
+  assert.ok(charmBox && feltBox)
+  await page.mouse.move(charmBox.x + charmBox.width / 2, charmBox.y + charmBox.height / 2)
+  await page.mouse.down()
+  await page.mouse.move(feltBox.x + 8, feltBox.y + feltBox.height / 2, { steps: 10 })
+  await page.mouse.up()
+  await page.waitForFunction(() => document.querySelector('[data-studio-tab="charm"]')?.getAttribute('data-shelf-index') === '0')
+  // 清空会话记忆模拟「重新打开软件」，应自动默认进入排在第一位的「挂饰」工作台
+  await page.evaluate(() => sessionStorage.clear())
+  await page.reload()
+  await page.locator('[data-charm-studio]').waitFor()
+  assert.equal(await page.locator('[data-studio-tab="charm"]').getAttribute('data-shelf-index'), '0')
+  assert.equal(await page.locator('[data-studio-tab="charm"]').getAttribute('aria-pressed'), 'true')
+  // 还原默认顺序以便后续截图检查
+  await page.evaluate(() => { localStorage.removeItem('etsy-studio-room-order-v1'); sessionStorage.clear() })
+  await page.reload()
+  await tab('felt').waitFor()
+
+  // 响应式 4 档宽度验证 5 个工作台零横向溢出
   const widths = [1280, 1024, 768, 390]
   for (const width of widths) {
     await page.setViewportSize({ width, height: 850 })
-    for (const room of ['felt', 'hoop', 'reorder', 'charm']) {
+    for (const room of ['felt', 'hoop', 'reorder', 'charm', 'leather']) {
       await tab(room).click()
       const bounds = await page.locator('[data-reference-studio]').evaluate(el => ({
         width: el.clientWidth, overflow: el.scrollWidth - el.clientWidth,
@@ -213,7 +256,7 @@ try {
     }
   }
   assert.deepEqual(errors, [])
-  const result = { version: PLUGIN_VERSION, generation: calls.length, counts: f.counts, rooms: 4, sharedModel: saved.model, widths, pageErrors: errors, mock: true }
+  const result = { version: PLUGIN_VERSION, generation: calls.length, counts: f.counts, rooms: 5, concurrentHoopCreated: 2, shelfReorderVerified: true, sharedModel: saved.model, widths, pageErrors: errors, mock: true }
   await writeFile(join(out, '界面联测.json'), JSON.stringify(result, null, 2))
   console.log(JSON.stringify(result))
 } catch (error) {

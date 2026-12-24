@@ -13,6 +13,11 @@
   min-width: 0;
   width: 100%;
   max-width: 1490px;
+  height: 100%;
+  min-height: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
   margin: 0 auto;
   color: var(--r-ink);
   font: 13px/1.5 "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
@@ -92,9 +97,35 @@
 .hint kbd {background: var(--r-paper); border: 1px solid var(--r-stroke); padding: 1px 5px; border-radius: 5px; font: 11px/1.5 system-ui, sans-serif}
 .localNote {position: absolute; bottom: 18px; gap: 5px; color: var(--r-green); font-size: 12px; padding: 0 12px}
 
-/* 双栏批量工作台 */
-.layout {display: grid; grid-template-columns: minmax(360px, .82fr) minmax(0, 1.18fr); align-items: start; gap: clamp(12px, 1.5cqi, 20px)}
-.form, .card {min-width: 0; border: 1px solid var(--r-stroke); border-radius: 15px; background: var(--r-paper); box-shadow: 0 2px 6px #2a3d3105}
+/* 双栏批量工作台：贴合视口高度，左栏队列独立滚动、底部「开始批量重排」按钮永不掉出屏幕 */
+.layout {
+  display: grid;
+  grid-template-columns: minmax(360px, .82fr) minmax(0, 1.18fr);
+  align-items: stretch;
+  gap: clamp(12px, 1.5cqi, 20px);
+  flex: 1 1 auto;
+  min-height: 0;
+  height: 100%;
+}
+.form, .card {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  border: 1px solid var(--r-stroke);
+  border-radius: 15px;
+  background: var(--r-paper);
+  box-shadow: 0 2px 6px #2a3d3105;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.formScroll, .cardScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
 .section {padding: clamp(13px, 1.4cqi, 18px)}
 .section + .section {border-top: 1px solid var(--r-stroke)}
 .heading {display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 11px}
@@ -165,15 +196,15 @@
 .notesBox {display: grid; gap: 5px; font-size: 12px; color: var(--r-muted)}
 .notesBox input {width: 100%; height: 34px; padding: 0 10px; font-size: 12.5px; color: var(--r-ink)}
 
-/* 底部批量执行栏 */
-.dock {padding: clamp(13px, 1.4cqi, 18px); border-top: 1px solid var(--r-stroke); display: grid; gap: 9px}
+/* 底部批量执行栏：常驻贴底可见 */
+.dock {flex: none; padding: clamp(12px, 1.25cqi, 16px); border-top: 1px solid var(--r-stroke); background: var(--r-paper); display: grid; gap: 8px}
 .summaryLine {display: flex; align-items: center; justify-content: space-between; font-size: 12.5px}
 .summaryLine strong {color: var(--r-green)}
 .dock .primary {width: 100%; height: 42px; font-size: 14px; font-weight: 650; border-radius: 10px}
 .dockHint {text-align: center; line-height: 1.5}
 
 /* 右侧一一对应结果画廊 */
-.card {position: sticky; top: 12px; overflow: hidden; display: flex; flex-direction: column}
+.card {position: static; overflow: hidden; display: flex; flex-direction: column}
 .header {display: flex; align-items: center; gap: 10px; padding: 12px 15px; border-bottom: 1px solid var(--r-stroke); min-height: 52px; flex-wrap: wrap}
 .header h3 {font-size: 14.5px; font-weight: 650; white-space: nowrap}
 .progressPill {display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; background: var(--r-picked); color: var(--r-green); font-size: 11.5px; font-weight: 600; max-width: 340px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap}
@@ -226,6 +257,8 @@
 @keyframes reorderSpin {to {transform: rotate(360deg)}}
 
 @container reorder (max-width: 900px) {
+  .studio, .layout, .form, .card {height: auto; overflow: visible}
+  .formScroll, .cardScroll {overflow: visible}
   .layout {grid-template-columns: minmax(0, 1fr)}
   .card {position: static}
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import type { CreationGroup, EtsyProduct } from '../etsy/types.ts'
+import { Image as ImageIcon } from 'lucide-react'
+import { ETSY_API, type CreationGroup, type EtsyProduct } from '../etsy/types.ts'
 import type { WorkroomId } from '../studios/registry.ts'
 import css from './reference-studio.module.css'
 import { productStages } from '../etsy/selected-copy.ts'
@@ -8,6 +9,8 @@ import { readCollapsedGroups, writeCollapsedGroups } from './creation-groups.ts'
 
 const titleOf = (product: EtsyProduct): string => product.displayName?.trim() || product.facts.name
 const UNGROUPED_ID = '__ungrouped__'
+const thumbAsset = (id: string, file: string): string =>
+  `${ETSY_API}/image?id=${encodeURIComponent(id)}&file=${encodeURIComponent(file)}&preview=2`
 
 export interface HistoryRecordItem {
   id: string
@@ -17,6 +20,8 @@ export interface HistoryRecordItem {
   createdAt: number
   groupId?: string
   imageCount: number
+  /** 左侧圆角微缩图（优先首张成图，其次原图）。 */
+  thumbUrl?: string
   badge: string
   tooltip: string
   active: boolean
@@ -29,9 +34,13 @@ function productToHistoryItem(product: EtsyProduct): HistoryRecordItem {
   const rawTitle = titleOf(product)
   const shown = naming ? '正在命名的新创作…' : rawTitle
   const time = new Date(product.createdAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
-  const badge = product.round ? `${product.round}轮·${count}图` : `${count}图`
-  const tooltip = `${shown}\n${product.round ? `第${product.round}轮 · ` : ''}${count} 张图片${edits ? ` · ${edits} 张修改` : ''} · ${time}`
   const active = productStages(product).some(stage => ['queued', 'running'].includes(stage.status))
+  const queuedOnly = active && product.images.some(img => (img.generation.queuePosition ?? 0) > 0) && !product.images.some(img => img.generation.status === 'running' && !(img.generation.queuePosition && img.generation.queuePosition > 0))
+  const badge = active ? (queuedOnly ? '排队中' : '生成中') : (product.round ? `${product.round}轮·${count}图` : `${count}图`)
+  const tooltip = `${shown}\n${product.round ? `第${product.round}轮 · ` : ''}${count} 张图片${edits ? ` · ${edits} 张修改` : ''} · ${time}`
+  const firstOutput = product.images.find(img => img.id === product.selectedImageId && img.files.length)?.files[0]
+    ?? product.images.find(img => img.files.length)?.files[0]
+    ?? product.referenceFiles[0]
   return {
     id: product.id,
     title: shown,
@@ -39,6 +48,7 @@ function productToHistoryItem(product: EtsyProduct): HistoryRecordItem {
     createdAt: product.createdAt,
     groupId: product.groupId,
     imageCount: count,
+    thumbUrl: firstOutput ? thumbAsset(product.id, firstOutput) : undefined,
     badge,
     tooltip,
     active,
@@ -203,8 +213,13 @@ export function CreationHistory(props: {
       }
     }}
   >
-    <strong className={css.historyTitle}>{item.title}</strong>
-    <span className={css.historyMeta}>{item.badge}</span>
+    <span className={css.historyThumb} aria-hidden="true">
+      {item.thumbUrl ? <img src={item.thumbUrl} alt="" loading="lazy" /> : <ImageIcon size={14} strokeWidth={1.6} />}
+    </span>
+    <span className={css.historyText}>
+      <strong className={css.historyTitle}>{item.title}</strong>
+      <span className={css.historyMeta} data-active-badge={item.active ? 'true' : undefined}>{item.badge}</span>
+    </span>
   </button>
 
   const ungrouped = visibleItems.filter(item => !item.groupId || !groupIds.has(item.groupId))

@@ -1,7 +1,7 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import {
-  Check, Copy, Download, Expand, ImagePlus, Layers, LoaderCircle, Plus, RotateCcw,
-  SlidersHorizontal, Sparkles, SwatchBook, Wand2, X,
+  Check, ChevronLeft, ChevronRight, Copy, Download, Expand, ImagePlus, Layers, LoaderCircle,
+  Minus, Plus, RotateCcw, SlidersHorizontal, Sparkles, SwatchBook, Upload, Wand2, X,
 } from 'lucide-react'
 import {
   defaultHoopSettings, hoopAccents, hoopBows, hoopCrops, hoopFabrics, hoopMaterials, hoopScenes,
@@ -63,11 +63,13 @@ function ReferenceSlot(props: {
       onChange={event => { props.onFiles([...event.target.files ?? []]); event.target.value = '' }} />
     <button type="button" className={css.upload} disabled={props.disabled} onClick={() => input.current?.click()}
       title={isSubject ? '点击上传、拖入或粘贴宠物照片或商品图' : '只参考羊毛的厚度、质感与收边'}>
-      {props.src ? <img src={props.src} alt={label}/> : isSubject ? <ImagePlus size={22} /> : <Plus size={21} />}
-      <span><strong>{props.src ? '更换' : ''}{label}{!props.src && !isSubject && <small> · 可选</small>}</strong>
-        <small>{isSubject ? '宠物照片或商品图' : '只参考针毡质感'}</small></span>
+      {props.src ? <img src={props.src} alt={label} /> : isSubject ? <ImagePlus size={20} /> : <Plus size={19} />}
+      <span>
+        <strong>{props.src ? '更换' : ''}{label}{!props.src && !isSubject && <small> · 可选</small>}</strong>
+        <small>{isSubject ? '宠物照片或商品图' : '只参考针毡质感'}</small>
+      </span>
     </button>
-    {props.src && <button type="button" className={css.remove} aria-label={'移除' + label} disabled={props.disabled} onClick={props.onRemove}><X size={13}/></button>}
+    {props.src && <button type="button" className={css.remove} aria-label={'移除' + label} disabled={props.disabled} onClick={props.onRemove}><X size={13} /></button>}
   </div>
 }
 
@@ -77,7 +79,7 @@ function ShapeGlyph({ id }: { id: string }): React.JSX.Element {
       <polygon points="3.5,1 8.5,1 11,3.5 11,11.5 8.5,14 3.5,14 1,11.5 1,3.5" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" />
     </svg>
   }
-  return <i data-shape={id} aria-hidden="true"/>
+  return <i data-shape={id} aria-hidden="true" />
 }
 
 function Choice<T extends string>({ label, value, options, onChange, shape }: {
@@ -99,6 +101,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   const [reviseText, setReviseText] = useState(''), [revising, setRevising] = useState(false)
   const [beforeUrl, setBeforeUrl] = useState<string>(), [compareBefore, setCompareBefore] = useState(false)
   const [error, setError] = useState(''), [finished, setFinished] = useState<RecordItem>()
+  const [roomDrag, setRoomDrag] = useState(false)
   const operation = useRef(0), touched = useRef(false), generating = useRef(false)
   const opened = useRef<{ id: string }>()
   const material = hoopMaterials(settings), latest = props.history[0]
@@ -107,11 +110,14 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   const displayedUrl = compareBefore && beforeUrl ? beforeUrl : pic?.url
   const [dimensions, setDimensions] = useState<{ url: string; width: number; height: number }>()
   const actual = dimensions && displayedUrl === dimensions.url ? dimensions : undefined
-  const pendingRecord = props.history.find(item => item.pending)
-  const pending = !!pendingRecord || submitting || revising
-  const livePhase = pendingRecord?.progress ? stageToProgressPhase(pendingRecord.progress.phase) : 'submitted'
-  const liveTotal = pendingRecord?.progress?.total ?? (revising ? 1 : settings.count)
-  const liveDone = pendingRecord?.progress?.done ?? 0
+
+  // 只锁定当前正在查看的这一条未完成记录；切到「+ 新创作」时立刻释放，支持同时并发多任务。
+  const activePending = record?.pending ? record : undefined
+  const pending = !!activePending || submitting || revising
+  const livePhase = activePending?.progress ? stageToProgressPhase(activePending.progress.phase) : 'submitted'
+  const liveTotal = activePending?.progress?.total ?? (revising ? 1 : settings.count)
+  const liveDone = activePending?.progress?.done ?? 0
+  const liveQueuePos = activePending?.progress?.queuePosition
   const busy = props.busy || submitting || revising || reading
   const canSubmit = !!(refs.subject || settings.notes.trim()) && !busy && !pending
   const canRevise = !!pic && !!reviseText.trim() && !busy && !pending
@@ -131,7 +137,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
     if (props.active && !props.openRecord && latest && !touched.current) reuse(latest)
   }, [props.active, props.openRecord, latest])
   useEffect(() => () => { operation.current++ }, [])
-  useEffect(() => { if (!props.active) setLightbox(false) }, [props.active])
+  useEffect(() => { if (!props.active) { setLightbox(false); setRoomDrag(false) } }, [props.active])
 
   const change = (patch: Partial<HoopSettings>, switchToTemplate = true): void => {
     touched.current = true; setSettings(previous => ({ ...previous, ...patch, ratio: '1:1' }))
@@ -139,13 +145,23 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
     setError('')
   }
   const load = async (kind: Place, files: File[]): Promise<void> => {
-    if (!files.length || busy) return
-    if (files.length > 1) { setError('请分别上传一张主体图和一张工艺样图'); return }
+    const photos = files.filter(file => file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name))
+    if (!photos.length || busy) return
     touched.current = true
     const token = ++operation.current
     setReading(true); setError('')
     try {
-      const url = await readPhoto(files[0])
+      // 全工作区一次拖入 2 张图时自动分入「主体图」和「工艺样图」
+      if (photos.length >= 2) {
+        const [u1, u2] = await Promise.all([readPhoto(photos[0]), readPhoto(photos[1])])
+        await Promise.all([u1, u2].map(url => new Promise<void>((res, rej) => {
+          const pic = new Image(); pic.onload = () => res(); pic.onerror = () => rej(new DOMException('decode')); pic.src = url
+        })))
+        if (operation.current !== token) return
+        setRefs({ subject: u1, craft: u2 }); setShowSample(true)
+        return
+      }
+      const url = await readPhoto(photos[0])
       const picture = new Image()
       picture.src = url
       await picture.decode()
@@ -248,7 +264,8 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
     const item = props.history.find(entry => entry.id === id)
     if (item) reuse(item)
   }
-  // 左栏可重复点击同一条记录。只消费一次指令，避免自动轮询把正在修改的选材重置。
+
+  // 左栏随时可点「+ 新创作」开启并发新单，或切换到任意历史/运行中记录。
   useEffect(() => {
     const command = props.openRecord
     if (!props.active || submitting || revising || !command || opened.current === command) return
@@ -259,84 +276,49 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   }, [props.active, props.openRecord, props.history, submitting, revising])
 
   const fabricNum = hoopFabrics.indexOf(material.fabric) + 1
-  return <section className={css.studio} data-hoop-studio="" aria-label="绣绷工作台">
+  const totalPics = record?.images.length ?? 0
+  const stepImage = (delta: -1 | 1): void => {
+    if (totalPics < 2) return
+    setCompareBefore(false)
+    setIndex(cur => (cur + delta + totalPics) % totalPics)
+  }
+
+  return <section
+    className={css.studio}
+    data-hoop-studio=""
+    data-file-drag={roomDrag ? 'true' : undefined}
+    aria-label="绣绷工作台"
+    onDragOver={event => {
+      if (!Array.from(event.dataTransfer.types).includes('Files')) return
+      event.preventDefault(); event.stopPropagation()
+      event.dataTransfer.dropEffect = busy ? 'none' : 'copy'
+      if (!busy) setRoomDrag(true)
+    }}
+    onDragLeave={event => {
+      if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setRoomDrag(false)
+    }}
+    onDrop={event => {
+      event.preventDefault(); event.stopPropagation(); setRoomDrag(false)
+      if (!busy) void load('subject', [...event.dataTransfer.files])
+    }}
+  >
+    {roomDrag && (
+      <div className={css.dropOverlay} aria-hidden="true">
+        <div className={css.dropOverlayCard}>
+          <Upload size={26} />
+          <strong>松开鼠标导入到「主体图」</strong>
+          <span>一次拖 2 张自动分入主体图与工艺样图 · 拖到右侧样图框可单独替换</span>
+        </div>
+      </div>
+    )}
     <div className={css.layout}>
-      <fieldset className={css.form} aria-label="绣绷设计" disabled={submitting || revising}>
-        <div className={css.section}>
-          <div className={css.heading}>
-            <h3><ImagePlus size={17} />图案来源</h3>
-            <button className={css.textButton} type="button" onClick={reset} disabled={submitting || revising}><RotateCcw size={13}/>重新设计</button>
-          </div>
-          <div className={css.pair}>
-            {(['subject', 'craft'] as const).map(kind => <ReferenceSlot key={kind} kind={kind} src={refs[kind]} disabled={busy}
-              onFiles={files => { void load(kind, files) }}
-              onRemove={() => { setRefs(previous => ({ ...previous, [kind]: undefined })); change({}) }} />)}
-          </div>
-          <small className={css.note}>{reading ? '正在读取图片…' : '写实宠物可传宠物照（可选加成品工艺样图）；卡通款传图案或写描述即可。'}</small>
-          <textarea aria-label="绣绷图案描述" maxLength={400} rows={2} value={settings.notes} disabled={submitting || revising}
-            placeholder="例如：一只侧身浅黄小鸭，小黑点眼，橙色小脚；或补充宠物姿势与毛色细节"
-            onChange={event => change({ notes: event.target.value })} />
-          <div className={css.pair}>
-            <Choice label="绣绷形状" value={settings.shape} options={hoopShapes} shape onChange={shape => change({ shape })} />
-            <Choice label="图案风格" value={settings.style} options={hoopStyles} onChange={style => change({ style })} />
-          </div>
-        </div>
-
-        <div className={css.section}>
-          <div className={css.heading}><h3><SwatchBook size={17}/>面料与装饰</h3><small>复古压花仿木纹框 · 古铜挂环</small></div>
-          <div className={css.label}><strong>底布</strong><span>{fabricNum} 号 · {material.fabric.label}</span></div>
-          <div className={css.tiles} role="group" aria-label="绣绷底布">
-            {hoopFabrics.map((fabric, i) => <button type="button" key={fabric.id} className={css.tile}
-              aria-label={`${i + 1} 号 ${fabric.label}`} aria-pressed={settings.fabric === fabric.id} onClick={() => change({ fabric: fabric.id })}>
-              <span className={css.weave}><FabricSwatch fabric={fabric} /></span>
-              <span className={css.tileName}><b>{i + 1}</b>{fabric.label}</span>
-              {settings.fabric === fabric.id && <i className={css.tick}><Check size={11} strokeWidth={3}/></i>}
-            </button>)}
-          </div>
-          <div className={css.label}><strong>顶部蝴蝶结</strong><span>{settings.bow === 'none' ? '不带蝴蝶结 · 裸露古铜挂环' : `${material.bow.code} 款 · 绑在顶部挂环上`}</span></div>
-          <div className={css.bowTiles} role="group" aria-label="顶部蝴蝶结">
-            {hoopBows.map(bow => <button type="button" key={bow.id} className={css.tile} aria-pressed={settings.bow === bow.id}
-              aria-label={bow.id === 'none' ? bow.label : bow.code + ' 款 ' + bow.label} onClick={() => change({ bow: bow.id })}>
-              <span className={css.ribbon} data-bow={bow.id}><BowSwatch bow={bow.id}/></span>
-              <span className={css.tileName}>{bow.id !== 'none' && <b>{bow.code}</b>}{bow.label}</span>
-              {settings.bow === bow.id && <i className={css.tick}><Check size={11} strokeWidth={3}/></i>}
-            </button>)}
-          </div>
-          <div className={css.label}><strong>拍摄背景</strong></div>
-          <div className={css.tiles} role="group" aria-label="绣绷拍摄背景">
-            {hoopScenes.map(scene => <button type="button" key={scene.id} className={css.tile} aria-pressed={settings.scene === scene.id} onClick={() => change({ scene: scene.id })}>
-              <span className={css.scene} data-scene={scene.id} />
-              <span className={css.tileName}>{scene.label}</span>
-              {settings.scene === scene.id && <i className={css.tick}><Check size={11} strokeWidth={3}/></i>}
-            </button>)}
-          </div>
-        </div>
-
-        <div className={css.section}>
-          <div className={css.heading}><h3><SlidersHorizontal size={16}/>细节定制</h3><small>按需调整，默认已适配常用爆款</small></div>
-          <div className={css.detailBlock}>
-            <div className={css.label}><strong>图案范围</strong><span>决定画头肩肖像还是完整全身</span></div>
-            <Choice label="图案范围" value={settings.crop} options={hoopCrops} onChange={crop => change({ crop }, false)} />
-          </div>
-          <div className={css.detailRow}>
-            <label>刺绣点缀
-              <select aria-label="刺绣点缀" value={settings.accent} onChange={event => change({ accent: event.target.value as HoopSettings['accent'] })}>
-                {hoopAccents.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
-              </select>
-            </label>
-            <label>绣字
-              <input aria-label="绣字" value={settings.name} maxLength={30} onChange={event => change({ name: event.target.value })} placeholder="名字（留空不绣字）" />
-            </label>
-          </div>
-        </div>
-      </fieldset>
-
-      <div className={css.side}>
+      {/* 中央聚焦主画布舞台 */}
+      <div className={css.stageCol}>
         <div className={css.stage}>
-          <div className={css.heading}>
-            <div className={css.stageTabs}>
-              <button type="button" onClick={() => setShowSample(true)} aria-pressed={usingSample}>选材模板</button>
-              <button type="button" onClick={() => setShowSample(false)} aria-pressed={!usingSample} disabled={!pic}>生成结果{record?.images.length ? ' · ' + record.images.length : ''}</button>
+          <div className={css.stageTop}>
+            <div className={css.stageTitleGroup}>
+              <span className={css.breadcrumb}>绣绷 / 我的绣绷</span>
+              <h2 className={css.stageTitle}>{record?.title || '新建绣绷设计'}</h2>
             </div>
             <div className={css.stageActions}>
               {!usingSample && beforeUrl && (
@@ -344,50 +326,95 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
                   <Layers size={13} />{compareBefore ? '看修改后' : '对比修改前'}
                 </button>
               )}
-              {!usingSample && <button type="button" onClick={() => setLightbox(true)} className={css.textButton}><Expand size={14}/>看大图</button>}
-              {usingSample && <small>{pending && !pic ? '正在生成绣绷' : '实时空模预览'}</small>}
+              {!usingSample && (
+                <button type="button" onClick={() => setLightbox(true)} className={css.ghostBtn}><Expand size={14} />看大图</button>
+              )}
+              {!usingSample && pic && (
+                <button type="button" className={css.ghostBtn} onClick={() => { void copyCurrent() }} disabled={busy}>
+                  {copied ? <><Check size={14} />已复制</> : <><Copy size={14} />复制</>}
+                </button>
+              )}
+              {!usingSample && pic && (
+                <button type="button" className={css.download} disabled={downloading} onClick={() => { void download() }}>
+                  <Download size={14} />{downloading ? '下载中' : '下载'}
+                </button>
+              )}
+              {!usingSample && previews.length > 1 && (
+                <button type="button" className={css.ghostBtn} disabled={downloading} onClick={() => { void downloadAll() }}>
+                  全部下载
+                </button>
+              )}
             </div>
+          </div>
+
+          <div className={css.stageSubBar}>
+            <div className={css.stageTabs}>
+              <button type="button" onClick={() => setShowSample(true)} aria-pressed={usingSample}>选材模板</button>
+              <button type="button" onClick={() => setShowSample(false)} aria-pressed={!usingSample} disabled={!pic}>
+                生成结果{totalPics ? ' · ' + totalPics : ''}
+              </button>
+            </div>
+            {usingSample && <small>{pending && !pic ? '正在生成绣绷' : '实时选材空模预览'}</small>}
           </div>
 
           {pending && !pic ? (
             <div className={css.progressStage}>
               <StudioProgressBar
+                theme="embroidery"
                 mode="direct"
                 variant="card"
                 phase={livePhase}
-                runKey={pendingRecord?.id ?? `hoop-submit-${operation.current}`}
-                startedAt={pendingRecord?.progress?.startedAt}
+                runKey={activePending?.id ?? `hoop-submit-${operation.current}`}
+                startedAt={activePending?.progress?.startedAt}
                 badge={liveTotal > 1 ? `已完成 ${liveDone} / ${liveTotal} 张` : `${material.shape.label} · ${material.style.label}`}
-                model={pendingRecord?.progress?.model}
+                model={activePending?.progress?.model}
                 done={liveDone}
                 total={liveTotal}
-                stages={pendingRecord?.progress?.stages}
+                queuePosition={liveQueuePos}
+                stages={activePending?.progress?.stages}
               />
             </div>
-          ) : usingSample || !record ? <div className={css.sample} data-scene={settings.scene}><Sample settings={settings}/></div>
-            : <>
+          ) : usingSample || !record ? (
+            <div className={css.sample} data-scene={settings.scene}><Sample settings={settings} /></div>
+          ) : (
+            <>
               {pending && (
                 <div className={css.progressBanner}>
                   <StudioProgressBar
+                    theme="embroidery"
                     mode="direct"
                     variant="banner"
                     phase={livePhase}
-                    runKey={pendingRecord?.id ?? `hoop-revise-${operation.current}`}
-                    startedAt={pendingRecord?.progress?.startedAt}
+                    runKey={activePending?.id ?? `hoop-revise-${operation.current}`}
+                    startedAt={activePending?.progress?.startedAt}
                     badge={revising ? '局部精修' : `已完成 ${liveDone} / ${liveTotal} 张`}
-                    model={pendingRecord?.progress?.model}
+                    model={activePending?.progress?.model}
                     done={liveDone}
                     total={liveTotal}
-                    stages={pendingRecord?.progress?.stages}
+                    queuePosition={liveQueuePos}
+                    stages={activePending?.progress?.stages}
                   />
                 </div>
               )}
-              <button type="button" className={css.result} onClick={() => setLightbox(true)} aria-label="预览绣绷成品大图">
-                <img key={displayedUrl} src={displayedUrl} alt={record.title + '，第 ' + (index + 1) + ' 张'}
-                  onLoad={event => setDimensions({ url: displayedUrl!, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
-                {compareBefore && beforeUrl && <span className={css.compareBadge}>修改前原图</span>}
-              </button>
-            </>}
+              <div className={css.canvasWrap}>
+                {totalPics > 1 && (
+                  <button type="button" className={`${css.navArrow} ${css.navPrev}`} aria-label="上一张绣绷" onClick={() => stepImage(-1)}>
+                    <ChevronLeft size={18} />
+                  </button>
+                )}
+                <button type="button" className={css.result} onClick={() => setLightbox(true)} aria-label="预览绣绷成品大图">
+                  <img key={displayedUrl} src={displayedUrl} alt={record.title + '，第 ' + (index + 1) + ' 张'}
+                    onLoad={event => setDimensions({ url: displayedUrl!, width: event.currentTarget.naturalWidth, height: event.currentTarget.naturalHeight })} />
+                  {compareBefore && beforeUrl && <span className={css.compareBadge}>修改前原图</span>}
+                </button>
+                {totalPics > 1 && (
+                  <button type="button" className={`${css.navArrow} ${css.navNext}`} aria-label="下一张绣绷" onClick={() => stepImage(1)}>
+                    <ChevronRight size={18} />
+                  </button>
+                )}
+              </div>
+            </>
+          )}
 
           {usingSample || !record || !pic ? (
             <div className={css.pills}>
@@ -399,24 +426,13 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
             </div>
           ) : (
             <div className={css.resultFooter}>
-              <div className={css.resultBar}>
-                <div className={css.thumbs}>
-                  {record.images.map((image, i) => <button key={image.url} type="button" aria-label={`查看第 ${i + 1} 张绣绷`} aria-pressed={i === index && !compareBefore}
-                    onClick={() => { setCompareBefore(false); setIndex(i) }}><img src={image.url} alt=""/></button>)}
-                </div>
-                <div className={css.resultBtns}>
-                  <button type="button" className={css.ghostBtn} onClick={() => { void copyCurrent() }} disabled={busy}>
-                    {copied ? <><Check size={14}/>已复制</> : <><Copy size={14}/>复制</>}
+              <div className={css.thumbs}>
+                {record.images.map((image, i) => (
+                  <button key={image.url} type="button" aria-label={`查看第 ${i + 1} 张绣绷`} aria-pressed={i === index && !compareBefore}
+                    onClick={() => { setCompareBefore(false); setIndex(i) }}>
+                    <img src={image.url} alt="" />
                   </button>
-                  <button type="button" className={css.download} disabled={downloading} onClick={() => { void download() }}>
-                    <Download size={14} />{downloading ? '下载中' : '下载'}
-                  </button>
-                  {previews.length > 1 && (
-                    <button type="button" className={css.ghostBtn} disabled={downloading} onClick={() => { void downloadAll() }}>
-                      全部下载
-                    </button>
-                  )}
-                </div>
+                ))}
               </div>
               <div className={css.metaLine}>
                 <small title={metadataHint(pic.metadata)}>{metadataLabel(pic.metadata)}</small>
@@ -429,7 +445,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
         {pic && (
           <section className={css.reviseCard} aria-label="继续修改当前成品">
             <div className={css.heading}>
-              <h3><Wand2 size={16}/>继续修改当前成品</h3>
+              <h3><Wand2 size={16} />继续修改当前成品</h3>
               <small>只改你说的细节，原图自动保留</small>
             </div>
             <div className={css.quickChips}>
@@ -450,16 +466,125 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
                 placeholder="例如：把耳朵做小一点，或把小花移到下方两侧"
               />
               <button type="button" className={css.reviseBtn} disabled={!canRevise} onClick={() => { void revise() }}>
-                {revising ? <><LoaderCircle size={14} className={css.spin}/>修改中…</> : '修改这张图'}
+                {revising ? <><LoaderCircle size={14} className={css.spin} />修改中…</> : '修改这张图'}
               </button>
             </div>
           </section>
         )}
+      </div>
+
+      {/* 右侧创作设置面板 + 底部固定模型/数量/暖橙主按钮区 */}
+      <aside className={css.panelCol} aria-label="绣绷创作设置">
+        <div className={css.panelHeader}>
+          <h3>创作设置</h3>
+          <button className={css.textButton} type="button" onClick={reset} disabled={submitting || revising}>
+            <RotateCcw size={13} />重新设计
+          </button>
+        </div>
+
+        <div className={css.formScroll}>
+        <fieldset className={css.form} aria-label="绣绷设计" disabled={submitting || revising}>
+          <div className={css.section}>
+            <div className={css.heading}>
+              <h4><ImagePlus size={15} />图案来源</h4>
+            </div>
+            <div className={css.pair}>
+              {(['subject', 'craft'] as const).map(kind => (
+                <ReferenceSlot key={kind} kind={kind} src={refs[kind]} disabled={busy}
+                  onFiles={files => { void load(kind, files) }}
+                  onRemove={() => { setRefs(previous => ({ ...previous, [kind]: undefined })); change({}) }} />
+              ))}
+            </div>
+            {reading ? <small className={css.note}>正在读取图片…</small> : null}
+            <textarea aria-label="绣绷图案描述" maxLength={400} rows={2} value={settings.notes} disabled={submitting || revising}
+              placeholder="例如：一只侧身浅黄小鸭，小黑点眼，橙色小脚；或补充宠物姿势与毛色细节"
+              onChange={event => change({ notes: event.target.value })} />
+            <div className={css.stackChoices}>
+              <div className={css.choiceBlock}>
+                <span className={css.subLabel}>绷框形状</span>
+                <Choice label="绣绷形状" value={settings.shape} options={hoopShapes} shape onChange={shape => change({ shape })} />
+              </div>
+              <div className={css.choiceBlock}>
+                <span className={css.subLabel}>图案风格</span>
+                <Choice label="图案风格" value={settings.style} options={hoopStyles} onChange={style => change({ style })} />
+              </div>
+            </div>
+          </div>
+
+          <div className={css.section}>
+            <div className={css.heading}><h4><SwatchBook size={15} />面料与装饰</h4><small>复古仿木纹框 · 古铜挂环</small></div>
+            <div className={css.label}><strong>底布</strong><span>{fabricNum} 号 · {material.fabric.label}</span></div>
+            <div className={css.tiles} role="group" aria-label="绣绷底布">
+              {hoopFabrics.map((fabric, i) => (
+                <button type="button" key={fabric.id} className={css.tile}
+                  aria-label={`${i + 1} 号 ${fabric.label}`} aria-pressed={settings.fabric === fabric.id} onClick={() => change({ fabric: fabric.id })}>
+                  <span className={css.weave}><FabricSwatch fabric={fabric} /></span>
+                  <span className={css.tileName}><b>{i + 1}</b>{fabric.label}</span>
+                  {settings.fabric === fabric.id && <i className={css.tick}><Check size={10} strokeWidth={3} /></i>}
+                </button>
+              ))}
+            </div>
+            <div className={css.label}><strong>顶部蝴蝶结</strong><span>{settings.bow === 'none' ? '不带蝴蝶结 · 裸露古铜挂环' : `${material.bow.code} 款 · 绑在顶部挂环上`}</span></div>
+            <div className={css.bowTiles} role="group" aria-label="顶部蝴蝶结">
+              {hoopBows.map(bow => (
+                <button type="button" key={bow.id} className={css.tile} aria-pressed={settings.bow === bow.id}
+                  aria-label={bow.id === 'none' ? bow.label : bow.code + ' 款 ' + bow.label} onClick={() => change({ bow: bow.id })}>
+                  <span className={css.ribbon} data-bow={bow.id}><BowSwatch bow={bow.id} /></span>
+                  <span className={css.tileName}>{bow.id !== 'none' && <b>{bow.code}</b>}{bow.label}</span>
+                  {settings.bow === bow.id && <i className={css.tick}><Check size={10} strokeWidth={3} /></i>}
+                </button>
+              ))}
+            </div>
+            <div className={css.label}><strong>拍摄背景</strong></div>
+            <div className={css.tiles} role="group" aria-label="绣绷拍摄背景">
+              {hoopScenes.map(scene => (
+                <button type="button" key={scene.id} className={css.tile} aria-pressed={settings.scene === scene.id} onClick={() => change({ scene: scene.id })}>
+                  <span className={css.scene} data-scene={scene.id} />
+                  <span className={css.tileName}>{scene.label}</span>
+                  {settings.scene === scene.id && <i className={css.tick}><Check size={10} strokeWidth={3} /></i>}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className={css.section}>
+            <div className={css.heading}><h4><SlidersHorizontal size={15} />细节定制</h4></div>
+            <div className={css.detailBlock}>
+              <div className={css.label}><strong>图案范围</strong></div>
+              <Choice label="图案范围" value={settings.crop} options={hoopCrops} onChange={crop => change({ crop }, false)} />
+            </div>
+            <div className={css.detailRow}>
+              <label>刺绣点缀
+                <select aria-label="刺绣点缀" value={settings.accent} onChange={event => change({ accent: event.target.value as HoopSettings['accent'] })}>
+                  {hoopAccents.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+                </select>
+              </label>
+              <label>绣字
+                <input aria-label="绣字" value={settings.name} maxLength={30} onChange={event => change({ name: event.target.value })} placeholder="名字（留空不绣字）" />
+              </label>
+            </div>
+          </div>
+        </fieldset>
+        </div>
 
         <div className={css.generateDock}>
           {error || (record?.error && !showSample) ? <div className={css.alert} role="alert">{error || record?.error}</div> : null}
-          <label className={css.countSlider}>
-            <span>生成数量 <strong>{settings.count} 张</strong></span>
+          {props.modelDock ? <div className={css.modelSlot}>{props.modelDock}</div> : null}
+          <div className={css.countBlock}>
+            <div className={css.countHeader}>
+              <span>生成数量</span>
+              <div className={css.stepper}>
+                <button type="button" aria-label="减少绣绷数量" disabled={submitting || revising || settings.count <= 1}
+                  onClick={() => change({ count: Math.max(1, settings.count - 1) }, false)}>
+                  <Minus size={12} />
+                </button>
+                <strong>{settings.count} 张</strong>
+                <button type="button" aria-label="增加绣绷数量" disabled={submitting || revising || settings.count >= 4}
+                  onClick={() => change({ count: Math.min(4, settings.count + 1) }, false)}>
+                  <Plus size={12} />
+                </button>
+              </div>
+            </div>
             <input
               aria-label="绣绷生成数量"
               type="range"
@@ -470,18 +595,14 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
               value={settings.count}
               onChange={event => change({ count: Number(event.target.value) }, false)}
             />
-            <span className={css.sliderTicks}><small>1张</small><small>4张</small></span>
-          </label>
+          </div>
           <button type="button" className={css.primary} data-hoop-generate="" onClick={() => { void submit() }} disabled={!canSubmit}>
-            {pending ? <><LoaderCircle size={17} className={css.spin}/>{revising ? '正在修改绣绷…' : '正在生成绣绷…'}</> : <><Sparkles size={17}/>生成绣绷 · {settings.count} 张</>}
+            {pending
+              ? <><LoaderCircle size={17} className={css.spin} />{revising ? '正在修改绣绷…' : '正在生成绣绷…'}</>
+              : <><Sparkles size={17} />生成绣绷 · {settings.count} 张</>}
           </button>
-          <small className={css.hint}>
-            {!refs.subject && !settings.notes.trim() && !pending
-              ? '上传主体图或填写图案描述后即可生成'
-              : '默认标准方图输出 · 历史作品可在最左栏「我的绣绷」随时复用'}
-          </small>
         </div>
-      </div>
+      </aside>
     </div>
     {props.active && lightbox && previews.length > 0 && <CreationImageViewer images={previews} index={index} onIndex={setIndex} onClose={() => setLightbox(false)} />}
   </section>

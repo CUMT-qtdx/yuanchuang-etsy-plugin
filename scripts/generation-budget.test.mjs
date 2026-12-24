@@ -84,12 +84,18 @@ test('真实运行适配器按实际渠道提供覆盖请求与下载的预算�
     active--
     return { images: [{ b64: pixel, mime: 'image/png' }] }
   }
-  const tasks = Array.from({ length: 12 }, (_, i) => runtime.queue.submit({
+  const tasks = Array.from({ length: 14 }, (_, i) => runtime.queue.submit({
     mode: 'text', model: 'mock', prompt: 'p' + i, size: '1:1', quality: '2k', detail: '', n: 1,
   }))
   await wait(30)
-  assert.equal(peak, 12, '12 张图应全部同时进入执行而非排队')
+  assert.equal(peak, 12, '前 12 张图应全部同时进入执行而非排队')
+  assert.equal(runtime.queue.queuePosition(tasks[0].id), 0, '执行中任务排位为 0')
+  assert.equal(runtime.queue.queuePosition(tasks[11].id), 0, '第 12 路执行中任务排位为 0')
+  assert.equal(runtime.queue.queuePosition(tasks[12].id), 1, '超出 12 路后的第 13 个任务应排第 1 位')
+  assert.equal(runtime.queue.queuePosition(tasks[13].id), 2, '第 14 个任务应排第 2 位')
   release()
-  await wait(30)
+  await wait(50)
   assert.ok(tasks.every(t => runtime.queue.get(t.id)?.status === 'completed'))
+  assert.equal(runtime.queue.queuePosition(tasks[12].id), 0)
+  assert.equal(runtime.queue.queuePosition(tasks[13].id), 0)
 })

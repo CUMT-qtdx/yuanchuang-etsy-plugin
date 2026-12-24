@@ -45,6 +45,8 @@ export interface ProductFacts {
 export interface Stage {
   status: StageStatus
   phase?: import('../protocol.ts').GenerationStage
+  /** 超出并发上限时在队列中的 1-based 排队位次（仅查询时动态附加，不持久化）。 */
+  queuePosition?: number
   attempts: number
   error?: string
   startedAt?: number

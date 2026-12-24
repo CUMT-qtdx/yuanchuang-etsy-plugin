@@ -125,15 +125,31 @@ export class EtsyWorkflow {
     if (!product) throw new Error('找不到商品项目')
     return product
   }
-  async list(scope?: 'products' | 'hoop' | 'reorder' | 'charm'): Promise<EtsyProduct[]> {
+  private withLiveQueueMeta(product: EtsyProduct): EtsyProduct {
+    const clone = structuredClone(product)
+    for (const image of clone.images) {
+      if (image.generation.status === 'running' && image.taskId) {
+        const live = this.deps.queue.get(image.taskId)
+        if (live?.stage) image.generation.phase = live.stage
+        const pos = this.deps.queue.queuePosition(image.taskId)
+        if (pos > 0) image.generation.queuePosition = pos
+        else delete image.generation.queuePosition
+      } else {
+        delete image.generation.queuePosition
+      }
+    }
+    return clone
+  }
+  async list(scope?: 'products' | 'hoop' | 'reorder' | 'charm' | 'leather'): Promise<EtsyProduct[]> {
     await this.ready; await this.serial
     // 宿主的活动任务检查仍遍历全部工作台，用户界面只读取对应的创作记录。
-    return structuredClone(!scope ? this.products : this.products.filter(item =>
-      scope === 'products' ? !item.creative : item.creative?.kind === scope))
+    const items = !scope ? this.products : this.products.filter(item =>
+      scope === 'products' ? !item.creative : item.creative?.kind === scope)
+    return items.map(item => this.withLiveQueueMeta(item))
   }
   async get(id: string): Promise<EtsyProduct> {
     await this.ready; await this.serial
-    return structuredClone(this.find(id))
+    return this.withLiveQueueMeta(this.find(id))
   }
   /** 一次加载多张缩略图时，仅取对应文件的处理记录，避免反复复制整份创作档案。 */
   async previewImage(id: string, file: string) {
@@ -214,7 +230,7 @@ export class EtsyWorkflow {
           }
         }
         await this.store.save(product)
-        return structuredClone(product)
+        return this.withLiveQueueMeta(product)
       }
       const references = [image, ...(images ?? [])].filter((value): value is string => typeof value === 'string' && value !== '')
       for (const dataUrl of references.slice(0, 5)) {
@@ -251,7 +267,7 @@ export class EtsyWorkflow {
         await this.dispatchImage(product, item, { ...product.request, image, images })
       }
       await this.store.save(product)
-      return structuredClone(product)
+      return this.withLiveQueueMeta(product)
     })
   }
   private applyFeltRules(product: EtsyProduct, item: ProductImage, request: GenerateRequest): GenerateRequest {

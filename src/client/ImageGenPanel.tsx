@@ -2081,7 +2081,28 @@ export function ImageGenPanel(props: {
           </a>
 
         </span>
-        <button type="button" onClick={() => { openTab('text'); setStudioMode('simple'); setEtsyOpen(false) }}>简洁创作</button>
+        <button
+          type="button"
+          data-return-etsy-studio=""
+          onClick={() => { openTab('text'); setStudioMode('simple'); setEtsyOpen(false) }}
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: '6px',
+            padding: '8px 18px',
+            fontSize: '14.5px',
+            fontWeight: 700,
+            letterSpacing: '0.2px',
+            borderRadius: '10px',
+            border: '1.5px solid #123c2c',
+            background: 'linear-gradient(180deg, #1e5c45 0%, #174c38 100%)',
+            color: '#ffffff',
+            boxShadow: '0 4px 14px rgba(23, 76, 56, 0.28)',
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+            flexShrink: 0,
+          }}
+        >← 返回元创生图平台</button>
         <GooeyNav
           ariaLabel={tt('workspace.label')}
           activeIndex={workspace === 'normal' ? (tab === 'gallery' ? 1 : 0) : workspace === 'canvas' ? 2 : 3}

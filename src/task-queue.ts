@@ -47,6 +47,21 @@ export class GenerationTaskQueue {
     const task = this.tasks.find(item => item.id === id)
     return task === undefined ? undefined : this.snapshot(task)
   }
+
+  /** 返回排队中任务在待执行队列中的 1-based 位次（先入先出），未排队则返回 0。 */
+  queuePosition(id: string): number {
+    const queued = this.tasks.filter(item => item.status === 'queued').reverse()
+    const idx = queued.findIndex(item => item.id === id)
+    return idx >= 0 ? idx + 1 : 0
+  }
+
+  /** 按 FIFO 顺序启动排队任务，超过并发上限的任务保持 queued 等待前序完成。 */
+  private nextQueued(): GenerationTask | undefined {
+    for (let i = this.tasks.length - 1; i >= 0; i--) {
+      if (this.tasks[i]!.status === 'queued') return this.tasks[i]
+    }
+    return undefined
+  }
   removeProject(projectId: string): void {
     const owned = this.tasks.filter(task => task.request.projectId === projectId)
     if (owned.some(task => ['queued', 'running'].includes(task.status) || this.controllers.has(task.id))) throw new Error('本组生图任务尚未结束，请先停止并稍候再删除')
@@ -89,7 +104,7 @@ export class GenerationTaskQueue {
    * slow upstream can no longer hold back unrelated generations. */
   private drain(): void {
     while (this.running < Math.max(1, this.concurrency)) {
-      const task = this.tasks.find(item => item.status === 'queued')
+      const task = this.nextQueued()
       if (task === undefined) return
       this.running += 1
       void this.runTask(task).finally(() => {

@@ -36,7 +36,7 @@ test('挂饰提示词严格锁定零件结构、无大牌 Logo 且独立于羊�
   assert.throws(() => charmRevisePrompt({}, '   '), /请写下想修改的细节/)
 })
 
-test('四工作台模块化注册表独立维护模块版本与新创作文案', () => {
-  assert.deepEqual(STUDIO_MODULES.map(item => item.id), ['felt', 'hoop', 'reorder', 'charm'])
+test('五工作台模块化注册表独立维护模块版本与新创作文案', () => {
+  assert.deepEqual(STUDIO_MODULES.map(item => item.id), ['felt', 'hoop', 'reorder', 'charm', 'leather'])
   assert.ok(STUDIO_MODULES.every(item => /^\d+\.\d+\.\d+$/.test(item.moduleVersion) && item.newLabel === '新创作'))
 })

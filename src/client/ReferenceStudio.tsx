@@ -26,13 +26,20 @@ import type { ModelPickerValue } from './ModelPicker.tsx'
 import { imageCopyStage, productStages } from '../etsy/selected-copy.ts'
 import { listingUsesEnglish } from '../etsy/copy-style.ts'
 import css from './reference-studio.module.css'
-import { Shapes, Smile, Palette, Shirt, Sparkles, Scissors, Layers, Heart } from 'lucide-react'
+import { Shapes, Smile, Palette, Shirt, Sparkles, Scissors, Layers, Heart, ChevronLeft, ChevronRight, Download, Expand, Minus, Plus, Upload } from 'lucide-react'
 import { StudioNavigation, StudioShelf } from './StudioNavigation.tsx'
 import { CharmStudio } from './CharmStudio.tsx'
 import { HoopStudio } from './HoopStudio.tsx'
+import { LeatherStudio } from './LeatherStudio.tsx'
 import { ReorderStudio } from './ReorderStudio.tsx'
+import { BearCharacter } from './easter-eggs/BearCharacter.tsx'
+import { EasterEggDebugPanel } from './easter-eggs/EasterEggDebugPanel.tsx'
+import { EasterEggProvider, useEasterEggs } from './easter-eggs/EasterEggManager.tsx'
+import { GravityEffect } from './easter-eggs/GravityEffect.tsx'
+import type { ProgressThemeId } from './generation-progress-themes.ts'
 import { studioAsset, useCreativeStudio, type Workroom } from './creative-studio.ts'
-import { isWorkroomId, type AuxiliaryWorkroomId } from '../studios/registry.ts'
+import { readRoomOrder, resolveInitialRoom, writeRoomOrder, writeSessionRoom } from './studio-order.ts'
+import { type AuxiliaryWorkroomId, type WorkroomId } from '../studios/registry.ts'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
 import shell from './studio-navigation.module.css'
 
@@ -48,6 +55,50 @@ function PreservationReport({ report }: { report: QualityReport }): React.JSX.El
   const states = { PASS: '未发现明显问题', REVISE: '建议调整', REJECT: '需重点复核', UNKNOWN: '待确认' }
   return <div data-design-preservation-review>{(['design', 'material', 'photography'] as const).map(area => <div key={area}><strong>{labels[area]} · {states[report.designPreservation![area].status]}</strong><p>{report.designPreservation![area].evidence}</p></div>)}</div>
 }
+function EasterEggTaskObserver(props: {
+  completedCount: number
+  failedCount: number
+}): null {
+  const eggs = useEasterEggs()
+  const prevDone = useRef<number | null>(null)
+  const prevFail = useRef<number | null>(null)
+  useEffect(() => {
+    if (prevDone.current !== null && props.completedCount > prevDone.current) {
+      eggs?.notifyTaskCompleted()
+    }
+    prevDone.current = props.completedCount
+  }, [props.completedCount, eggs])
+  useEffect(() => {
+    if (prevFail.current !== null && props.failedCount > prevFail.current) {
+      eggs?.notifyTaskFailed()
+    }
+    prevFail.current = props.failedCount
+  }, [props.failedCount, eggs])
+  return null
+}
+
+function StudioEasterEggCheckbox(): React.JSX.Element | null {
+  const eggs = useEasterEggs()
+  if (!eggs) return null
+  return (
+    <label>
+      <input
+        type="checkbox"
+        checked={eggs.enabled}
+        onChange={event => eggs.setEnabled(event.target.checked)}
+      />
+      工作室彩蛋
+    </label>
+  )
+}
+
+const roomToProgressTheme = (room: Workroom): ProgressThemeId =>
+  room === 'felt' ? 'wool'
+    : room === 'hoop' ? 'embroidery'
+      : room === 'reorder' ? 'sticker'
+        : room === 'charm' ? 'charm'
+          : 'leather'
+
 export function ReferenceStudio(props: { request: () => GenerateRequest; channels?: readonly ChannelConfig[]; onAdvanced: () => void; historyHost?: HTMLElement | null; onModelsSaved?: (image: ModelPickerValue) => Promise<void> }): React.JSX.Element {
   const [facts, setFacts] = useState<ProductFacts>(() => { try { return { ...blank, ...JSON.parse(localStorage.getItem('etsy-reference-facts') || '{}') } } catch { return blank } })
   const [referenceDraft, setReferenceDraft] = useState<ReferenceDraft[]>(), [notes, setNotes] = useState('')
@@ -75,24 +126,41 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const [editing, setEditing] = useState(false), [actionBusy, setActionBusy] = useState(false)
   const [imagePreview, setImagePreview] = useState<{ images: CreationPreviewImage[]; index: number }>()
   const [modelSaving, setModelSaving] = useState(false)
-  const [room, setRoom] = useState<Workroom>(() => {
-    try { const saved = localStorage.getItem('etsy-studio-room'); if (isWorkroomId(saved)) return saved } catch {}
-    return 'felt'
-  })
+  const [roomOrder, setRoomOrder] = useState<WorkroomId[]>(() => readRoomOrder())
+  const [room, setRoom] = useState<Workroom>(() => resolveInitialRoom(readRoomOrder()))
   const [openRecord, setOpenRecord] = useState<Partial<Record<AuxiliaryWorkroomId, { id: string }>>>({})
   const [selectedAux, setSelectedAux] = useState<Partial<Record<AuxiliaryWorkroomId, string>>>({})
   const [visited, setVisited] = useState(() => new Set<Workroom>([room]))
+  const [feltDrag, setFeltDrag] = useState(false)
+  const feltDropRef = useRef<((files: File[]) => void) | null>(null)
   const switchTo = (next: Workroom): void => {
     if (next === room) return
     document.querySelector('[data-export-notice][data-persistent="false"]')?.remove()
-    setVisited(before => new Set(before).add(next)); setRoom(next); setImagePreview(undefined)
-    try { localStorage.setItem('etsy-studio-room', next) } catch {}
+    setVisited(before => new Set(before).add(next)); setRoom(next); setImagePreview(undefined); setFeltDrag(false)
+    writeSessionRoom(next)
+  }
+  const handleReorder = (nextOrder: WorkroomId[]): void => {
+    setRoomOrder(writeRoomOrder(nextOrder))
   }
   const shared = { ...currentRequest, quality: resolution }
   const hoop = useCreativeStudio('hoop', room === 'hoop', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, hoop: createdId })))
   const reorder = useCreativeStudio('reorder', room === 'reorder', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, reorder: createdId })))
   const charm = useCreativeStudio('charm', room === 'charm', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, charm: createdId })))
-  const studio = room === 'hoop' ? hoop : room === 'charm' ? charm : reorder
+  const leather = useCreativeStudio('leather', room === 'leather', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, leather: createdId })))
+  const studio = room === 'hoop' ? hoop : room === 'charm' ? charm : room === 'leather' ? leather : reorder
+  const modelSyncKey = `${currentRequest.channelId ?? ''}\u0000${currentRequest.model}\u0000${(props.channels ?? []).map(c => `${c.id}:${c.models.map(m => m.alias).join(',')}`).join('|')}`
+  const compactModelDock = (includeResolution: boolean): React.JSX.Element => (
+    <StudioModelPanel
+      variant="compact"
+      request={props.request}
+      syncKey={modelSyncKey}
+      resolution={resolution}
+      only1K={only1K}
+      onResolutionChange={includeResolution ? setResolution : undefined}
+      onSaved={props.onModelsSaved}
+      onSaving={setModelSaving}
+    />
+  )
   const currentId = useRef(''), lock = useRef(false), requestKey = useRef(''), restoreRecent = useRef(true)
   const deletedProjects = useRef(new Set<string>()), namesSynced = useRef(false)
   const feltActive = useRef(true)
@@ -309,14 +377,19 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const feltQueuedImages = product?.images.filter(image => image.generation.status === 'queued') ?? []
   const feltCompletedImages = product?.images.filter(image => image.generation.status === 'completed' && image.files.length > 0).length ?? 0
   const feltTotalImages = Math.max(1, product?.images.length ?? count)
-  const feltLiveProgress = ((): { phase: StudioProgressPhase; startedAt?: number; runKey: string; badge: string; detail?: string } | undefined => {
+  const feltMinQueuePos = product?.images.reduce<number | undefined>((min, img) => {
+    const pos = img.generation.queuePosition
+    if (!pos || pos <= 0) return min
+    return min === undefined || pos < min ? pos : min
+  }, undefined)
+  const feltLiveProgress = ((): { phase: StudioProgressPhase; startedAt?: number; runKey: string; badge: string; detail?: string; queuePosition?: number } | undefined => {
     if (busy) {
       return { phase: 'submitted', runKey: `submit-${requestKey.current || referenceSession}`, badge: `${count} 张` }
     }
     if (!product) return undefined
     const planningStatus = product.planning?.status
     if (planningStatus === 'queued') {
-      return { phase: 'submitted', startedAt: product.createdAt, runKey: product.id, badge: `${feltTotalImages} 张` }
+      return { phase: 'submitted', startedAt: product.createdAt, runKey: product.id, badge: `${feltTotalImages} 张`, queuePosition: product.planning?.queuePosition }
     }
     if (planningStatus === 'running') {
       return {
@@ -328,14 +401,17 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
       }
     }
     if (feltRunningImages.length > 0) {
-      const bestPhase = feltRunningImages.reduce<StudioProgressPhase>((best, img) => {
-        const mapped = img.generation.phase === 'queued' || img.generation.phase === 'preparing'
-          ? 'dispatching'
-          : img.generation.phase
-            ? stageToProgressPhase(img.generation.phase)
-            : 'generating'
-        return feltPhaseRank[mapped] > feltPhaseRank[best] ? mapped : best
-      }, 'dispatching')
+      const executing = feltRunningImages.filter(img => !(img.generation.queuePosition && img.generation.queuePosition > 0))
+      const bestPhase = executing.length > 0
+        ? executing.reduce<StudioProgressPhase>((best, img) => {
+          const mapped = img.generation.phase === 'queued' || img.generation.phase === 'preparing'
+            ? 'dispatching'
+            : img.generation.phase
+              ? stageToProgressPhase(img.generation.phase)
+              : 'generating'
+          return feltPhaseRank[mapped] > feltPhaseRank[best] ? mapped : best
+        }, 'dispatching')
+        : 'dispatching'
       const earliest = feltRunningImages.reduce<number | undefined>((min, img) => {
         const t = img.generation.startedAt
         return t && (min === undefined || t < min) ? t : min
@@ -345,6 +421,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
         startedAt: earliest,
         runKey: `${product.id}-${product.round ?? 1}`,
         badge: `已完成 ${feltCompletedImages} / ${feltTotalImages} 张`,
+        queuePosition: executing.length === 0 ? feltMinQueuePos : undefined,
       }
     }
     if (feltQueuedImages.length > 0) {
@@ -353,6 +430,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
         startedAt: product.planning?.finishedAt ?? product.createdAt,
         runKey: `${product.id}-${product.round ?? 1}`,
         badge: `已完成 ${feltCompletedImages} / ${feltTotalImages} 张`,
+        queuePosition: feltMinQueuePos,
       }
     }
     return undefined
@@ -371,65 +449,195 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     : product.copyStage.status === 'skipped' ? chosen ? '当前图片尚未准备文案，可点击下方按钮准备。' : '本次未启动文案，请先处理图片或分析阶段的问题。'
     : product.copyStage.status === 'running' ? '正在为当前图片准备文案，请稍候…' : '当前图片的文案正在等待准备，准备好后会自动出现。'
   const history = <CreationHistory scope="felt" products={products} groups={groups} selectedId={id} disabled={busy} notice={nameNotice} onSelect={selectProject} onDelete={deleteProject} onRename={renameProject} onCreateGroup={createGroup} onRenameGroup={renameGroup} onDeleteGroup={deleteGroup} onMoveGroup={moveProjectGroup} />
-  const auxSelectedId = room === 'felt'
+  const auxRoom: AuxiliaryWorkroomId | undefined = room === 'hoop' || room === 'reorder' || room === 'charm' || room === 'leather' ? room : undefined
+  const auxSelectedId = !auxRoom
     ? ''
-    : (selectedAux[room] !== undefined
-      ? selectedAux[room]!
+    : (selectedAux[auxRoom] !== undefined
+      ? selectedAux[auxRoom]!
       : (studio.history[0]?.id ?? ''))
-  const sidebar = room === 'felt' ? history : <StudioShelf
-    key={room}
-    kind={room}
-    items={studio.history}
-    groups={studio.groups}
-    selectedId={auxSelectedId}
-    notice={studio.nameNotice}
-    onOpen={recordId => {
-      setSelectedAux(prev => ({ ...prev, [room]: recordId }))
-      setOpenRecord(prev => ({ ...prev, [room]: { id: recordId } }))
-    }}
-    onDelete={async recordId => {
-      await studio.change('delete', recordId)
-      if (auxSelectedId === recordId) {
-        setSelectedAux(prev => ({ ...prev, [room]: '' }))
-        setOpenRecord(prev => ({ ...prev, [room]: { id: '' } }))
-      }
-    }}
-    onCancel={async recordId => { await studio.change('cancel', recordId) }}
-    onRename={studio.rename}
-    onCreateGroup={studio.createGroup}
-    onRenameGroup={studio.renameGroup}
-    onDeleteGroup={studio.deleteGroup}
-    onMoveGroup={studio.moveGroup}
-  />
-  return <div className={shell.shell} data-reference-studio="" data-studio-room={room} data-current-project={id || 'new'}>
-    {imagePreview ? <CreationImageViewer images={imagePreview.images} index={imagePreview.index} onIndex={index => setImagePreview(current => current ? { ...current, index } : undefined)} onClose={() => setImagePreview(undefined)} /> : null}
-    <StudioNavigation selected={room} onSelect={switchTo} advanced={props.onAdvanced} running={{
-      felt: !!activeTask, hoop: hoop.history.some(item => item.pending), reorder: reorder.history.some(item => item.pending), charm: charm.history.some(item => item.pending),
-    }} />
-    {props.historyHost ? createPortal(sidebar, props.historyHost) : null}
-    <div className={css.studio + ' ' + css.sharedControls}>
-      <StudioModelPanel
-        request={props.request}
-        syncKey={`${currentRequest.channelId ?? ''}\u0000${currentRequest.model}\u0000${(props.channels ?? []).map(c => `${c.id}:${c.models.map(m => m.alias).join(',')}`).join('|')}`}
-        onSaved={props.onModelsSaved}
-        onSaving={setModelSaving}
+  const sidebar = room === 'felt'
+    ? history
+    : <StudioShelf
+        key={auxRoom}
+        kind={auxRoom!}
+        items={studio.history}
+        groups={studio.groups}
+        selectedId={auxSelectedId}
+        notice={studio.nameNotice}
+        onOpen={recordId => {
+          setSelectedAux(prev => ({ ...prev, [auxRoom!]: recordId }))
+          setOpenRecord(prev => ({ ...prev, [auxRoom!]: { id: recordId } }))
+        }}
+        onDelete={async recordId => {
+          await studio.change('delete', recordId)
+          if (auxSelectedId === recordId) {
+            setSelectedAux(prev => ({ ...prev, [auxRoom!]: '' }))
+            setOpenRecord(prev => ({ ...prev, [auxRoom!]: { id: '' } }))
+          }
+        }}
+        onCancel={async recordId => { await studio.change('cancel', recordId) }}
+        onRename={studio.rename}
+        onCreateGroup={studio.createGroup}
+        onRenameGroup={studio.renameGroup}
+        onDeleteGroup={studio.deleteGroup}
+        onMoveGroup={studio.moveGroup}
       />
-      {room !== 'felt' && <label className={css.sharedResolution}>{room === 'reorder' ? 'AI 分辨率' : '分辨率'}
-        <select aria-label="工作台分辨率" value={resolution} onChange={event => setResolution(referenceResolution(event.target.value))}>
-          {referenceResolutions.map(value => <option key={value} value={value} disabled={only1K && value !== '1k'}>{value.toUpperCase()}</option>)}
-        </select></label>}
-    </div>
-    <div className={css.studio + ' ' + css.feltFrame} hidden={room !== 'felt'}>
+  const feltRunningCount = products.filter(item => productStages(item).some(stage => ['queued', 'running'].includes(stage.status))).length
+  const completedDesigns = product ? product.images.filter(img => img.kind !== 'view' && img.files.length > 0) : []
+  const chosenHeroIdx = chosen ? completedDesigns.findIndex(img => img.id === chosen.id) : -1
+  const stepFeltHero = (delta: -1 | 1): void => {
+    if (completedDesigns.length < 2 || actionBusy || editor.dirty) return
+    const nextIdx = ((chosenHeroIdx >= 0 ? chosenHeroIdx : 0) + delta + completedDesigns.length) % completedDesigns.length
+    const target = completedDesigns[nextIdx]
+    if (target) void action('select', { imageId: target.id })
+  }
+  const chosenDownloadName = chosen?.files[0]
+    ? previewEntries.find(entry => entry.id === `${chosen.id}:${chosen.files[0]}`)?.downloadName
+    : undefined
+
+  const totalRunningCount = feltRunningCount + hoop.runningCount + reorder.runningCount + charm.runningCount + leather.runningCount
+  const totalCompletedCount = products.reduce((sum, p) => sum + p.images.filter(img => img.generation.status === 'completed' && img.files.length > 0).length, 0)
+    + hoop.history.reduce((sum, item) => sum + item.images.length, 0)
+    + reorder.history.reduce((sum, item) => sum + item.images.length, 0)
+    + charm.history.reduce((sum, item) => sum + item.images.length, 0)
+    + leather.history.reduce((sum, item) => sum + item.images.length, 0)
+  const totalFailedCount = products.reduce((sum, p) => sum + p.images.filter(img => img.generation.status === 'failed').length, 0)
+    + [...hoop.history, ...reorder.history, ...charm.history, ...leather.history].filter(item => !item.pending && !!item.error).length
+
+  return <EasterEggProvider generatingCount={totalRunningCount}>
+  <EasterEggTaskObserver completedCount={totalCompletedCount} failedCount={totalFailedCount} />
+  <BearCharacter />
+  <GravityEffect />
+  <EasterEggDebugPanel activeTheme={roomToProgressTheme(room)} />
+  <div className={shell.shell} data-reference-studio="" data-studio-room={room} data-current-project={id || 'new'}>
+    {imagePreview ? <CreationImageViewer images={imagePreview.images} index={imagePreview.index} onIndex={index => setImagePreview(current => current ? { ...current, index } : undefined)} onClose={() => setImagePreview(undefined)} /> : null}
+    <StudioNavigation
+      selected={room}
+      order={roomOrder}
+      onSelect={switchTo}
+      onReorder={handleReorder}
+      advanced={props.onAdvanced}
+      running={{
+        felt: feltRunningCount,
+        hoop: hoop.runningCount,
+        reorder: reorder.runningCount,
+        charm: charm.runningCount,
+        leather: leather.runningCount,
+      }}
+    />
+    {props.historyHost ? createPortal(sidebar, props.historyHost) : null}
+    {room === 'reorder' && (
+      <div className={css.studio + ' ' + css.sharedControls}>
+        <StudioModelPanel
+          variant="bar"
+          request={props.request}
+          syncKey={modelSyncKey}
+          onSaved={props.onModelsSaved}
+          onSaving={setModelSaving}
+        />
+        <label className={css.sharedResolution}>AI 分辨率
+          <select aria-label="工作台分辨率" value={resolution} onChange={event => setResolution(referenceResolution(event.target.value))}>
+            {referenceResolutions.map(value => <option key={value} value={value} disabled={only1K && value !== '1k'}>{value.toUpperCase()}</option>)}
+          </select>
+        </label>
+      </div>
+    )}
+    <div
+      className={css.studio + ' ' + css.feltFrame}
+      hidden={room !== 'felt'}
+      data-felt-drop-zone=""
+      data-file-drag={feltDrag ? 'true' : undefined}
+      onDragOver={event => {
+        if (!Array.from(event.dataTransfer.types).includes('Files')) return
+        event.preventDefault(); event.stopPropagation()
+        event.dataTransfer.dropEffect = 'copy'
+        setFeltDrag(true)
+      }}
+      onDragLeave={event => {
+        if (!(event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget))) setFeltDrag(false)
+      }}
+      onDrop={event => {
+        event.preventDefault(); event.stopPropagation(); setFeltDrag(false)
+        const files = [...event.dataTransfer.files]
+        if (files.length) feltDropRef.current?.(files)
+      }}
+    >
+    {feltDrag && room === 'felt' ? (
+      <div className={css.feltDropOverlay} aria-hidden="true">
+        <div className={css.feltDropCard}>
+          <Upload size={26} />
+          <strong>松开鼠标导入到羊毛毡参考图</strong>
+          <span>支持一次拖入 1～5 张参考图片</span>
+        </div>
+      </div>
+    ) : null}
     <div className={css.workspace}>
     {!props.historyHost && room === 'felt' ? <aside className={css.historyFallback}>{history}</aside> : null}
     <div className={css.scroll}>
       <section className={css.workbench} aria-label="参考图与创作设置">
         <div className={css.stage}>
-        <DesignReferences active={room === 'felt' && !imagePreview} key={`${id}:${referenceSession}`} value={references} onChange={value => { setReferenceDraft(value); requestKey.current = '' }} onError={setError} />
+        {product && chosen?.files[0] ? (
+          <section className={css.feltHero} aria-label="当前选中成品预览">
+            <div className={css.feltHeroHead}>
+              <div className={css.feltHeroTitleWrap}>
+                <span className={css.feltBreadcrumb}>羊毛毡 / 我的创作</span>
+                <h2 className={css.feltHeroTitle}>{product.displayName?.trim() || product.facts.name}</h2>
+              </div>
+              <div className={css.feltHeroActions}>
+                <button type="button" className={css.heroGhostBtn} onClick={() => openImage(chosen.id)}>
+                  <Expand size={14} />全屏查看
+                </button>
+                <ImageDownloadLink className={css.heroDownloadBtn} href={asset(product, chosen.files[0])} download={chosenDownloadName}>
+                  <Download size={14} />保存原图
+                </ImageDownloadLink>
+              </div>
+            </div>
+            <div className={css.feltHeroCanvas}>
+              {completedDesigns.length > 1 ? (
+                <button type="button" className={`${css.heroArrow} ${css.heroPrev}`} aria-label="上一张方案" disabled={actionBusy || editor.dirty} onClick={() => stepFeltHero(-1)}>
+                  <ChevronLeft size={18} />
+                </button>
+              ) : null}
+              <button type="button" className={css.feltHeroImageBtn} aria-label="主图查看大图" onClick={() => openImage(chosen.id)}>
+                <img src={asset(product, chosen.files[0])} alt={product.displayName?.trim() || product.facts.name} />
+              </button>
+              {completedDesigns.length > 1 ? (
+                <button type="button" className={`${css.heroArrow} ${css.heroNext}`} aria-label="下一张方案" disabled={actionBusy || editor.dirty} onClick={() => stepFeltHero(1)}>
+                  <ChevronRight size={18} />
+                </button>
+              ) : null}
+            </div>
+            {completedDesigns.length > 1 ? (
+              <div className={css.feltHeroThumbs} aria-label="快速切换方案缩略图">
+                {completedDesigns.map((img, i) => (
+                  <button
+                    key={img.id}
+                    type="button"
+                    aria-label={`切换到第 ${i + 1} 张方案`}
+                    aria-pressed={img.id === chosen.id}
+                    disabled={actionBusy || editor.dirty}
+                    onClick={() => { void action('select', { imageId: img.id }) }}
+                  >
+                    <img src={asset(product, img.files[0])} alt="" />
+                  </button>
+                ))}
+              </div>
+            ) : null}
+          </section>
+        ) : null}
+        <DesignReferences
+          active={room === 'felt' && !imagePreview}
+          key={`${id}:${referenceSession}`}
+          value={references}
+          onChange={value => { setReferenceDraft(value); requestKey.current = '' }}
+          onError={setError}
+          registerDrop={fn => { feltDropRef.current = fn }}
+        />
       {error ? <p className={css.error} role="alert">{error}</p> : null}
       {feltLiveProgress ? (
         <div className={css.progressBanner}>
           <StudioProgressBar
+            theme="wool"
             mode="felt"
             variant="banner"
             phase={feltLiveProgress.phase}
@@ -440,8 +648,9 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
             model={product?.request.model || currentRequest.model}
             done={feltCompletedImages}
             total={feltTotalImages}
+            queuePosition={feltLiveProgress.queuePosition}
             stages={product && product.planning?.status !== 'running' && product.planning?.status !== 'queued'
-              ? product.images.map(img => ({ status: img.generation.status, phase: img.generation.phase, startedAt: img.generation.startedAt }))
+              ? product.images.map(img => ({ status: img.generation.status, phase: img.generation.phase, startedAt: img.generation.startedAt, queuePosition: img.generation.queuePosition }))
               : undefined}
             stopLabel="停止未完成任务"
             onStop={activeTask ? () => { void action('cancel') } : undefined}
@@ -484,28 +693,60 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
           </div>}
           {product ? <div className={css.copyFooter}><a href={`${ETSY_API}/export?id=${encodeURIComponent(product.id)}`} download onClick={event => { event.preventDefault(); void exportCurrent() }}>导出图片与文案</a><button type="button" disabled={!!updatingCopy || !chosen || actionBusy} onClick={() => { void action('retry', { stage: 'copy', imageId: chosen?.id }) }}>{copy?.fieldIssues?.length ? '补齐未完成项' : copy ? '重生成当前文案' : '准备当前文案'}</button>{missingCopies > 0 ? <button type="button" disabled={!!activeTask || actionBusy} onClick={() => { void action('prepare-copies') }}>补齐本组文案（最多 {missingCopies} 次调用）</button> : null}</div> : null}
         </aside>
-      <details className={css.advanced}><summary>商品资料与高级选项</summary><p>这些资料用于文案，不能从图片猜测。没有确认的字段可留空，先生成设计草稿。</p><label>实际交付方式<select aria-label="实际交付方式" value={facts.type} onChange={event => setFacts(previous => ({ ...previous, type: event.target.value as ProductType, confirmed: false, authenticityConfirmed: false }))}><option value="unspecified">待确认（先创作设计）</option><option value="physical_felt">实物商品</option><option value="digital_illustration">数字作品</option><option value="digital_portrait">定制数字作品</option></select></label><div className={css.facts}>{(['name', 'materials', 'dimensions', 'packaging', 'processing', 'delivery', 'personalization'] as const).map((key, index) => <label key={key}>{['商品名称（可自动拟定）', '真实材料／数字媒介', '尺寸／分辨率', '包装／文件内容', '制作周期', '交付说明', '可定制项'][index]}<input aria-label={`商品资料 ${key}`} value={facts[key]} onChange={event => setFacts(previous => ({ ...previous, [key]: event.target.value }))} /></label>)}</div><div className={css.checks}><label><input type="checkbox" checked={facts.confirmed} onChange={event => setFacts(previous => ({ ...previous, confirmed: event.target.checked }))} />非空商品资料已核实</label>{facts.type === 'physical_felt' ? <label><input type="checkbox" checked={facts.authenticityConfirmed === true} onChange={event => setFacts(previous => ({ ...previous, authenticityConfirmed: event.target.checked }))} />已确认实物可制作／实际供货</label> : null}<label><input type="checkbox" checked={autoCheck} onChange={event => setAutoCheck(event.target.checked)} />后台自动检查图片</label><label>调用上限<input type="number" min={minimumCalls} max={100} aria-label="调用上限" value={maxCalls} onChange={event => setMaxCalls(Number(event.target.value))} /></label></div><label><input type="checkbox" checked={copyTiming === 'all'} onChange={event => setCopyTiming(event.target.checked ? 'all' : 'selected')} />每张自动准备文案</label><p>本轮 {count} 张预计 {minimumCalls} 次调用。方案不完整时，额度允许会额外分析 1 次。默认先探索图片，确定主设计后准备文案；也可手动为任意选图准备。多角度按需单独生成。</p>{product ? <div className={css.actions}><button type="button" onClick={() => setFacts(structuredClone(product.facts))}>载入当前商品资料</button><button type="button" onClick={() => { void updateFacts() }}>保存资料并更新文案</button><button type="button" onClick={() => { void action('budget', { maxCalls }) }}>调整当前项目上限</button><span>调用额度 {product.calls.length} / {product.options.maxCalls} · 实际金额以平台账单为准</span></div> : null}{product?.images.some(image => image.visualRules) ? <details className={css.report} data-visual-rules-status=""><summary>视觉规则与实际提示词</summary><p>摄影与构图 v1.0 · 以下为已提交任务的规则快照</p>{product.images.filter(image => image.visualRules).map((image, index) => <details key={image.id}><summary>{image.angle ? `${viewAngles.find(angle => angle.value === image.angle)?.label ?? image.angle} · 多角度一致性` : `图片 ${index + 1}`} · {image.visualRules!.adapter}</summary><p>材质：{image.visualRules!.materialPreset ?? (image.visualRules!.multiView?.anchor.inheritedModules.needle_felt_v2_0 ? 'needle_felt_v2_0' : image.visualRules!.multiView?.anchor.inheritedModules.needle_felt_v1_0_2 ? 'needle_felt_v1_0_2' : 'needle_felt_v1_0')}</p><p>部件：{image.visualRules!.profile.components.join('、')}</p><pre className={css.promptSnapshot}>{image.visualRules!.prompt}</pre></details>)}</details> : null}{product?.referencePlan ? <details className={css.report}><summary>查看自动分析与提示词</summary><p>{product.referencePlan.summary}</p><p>{creativityMode(product.creativity) === 'preserve' ? '模型观察（仅供参考）：' : '保留：'}{product.referencePlan.keep.join('、')}</p>{creativityMode(product.creativity) === 'preserve' ? <small>原图决定造型，自动分析不作为新增部件的依据。</small> : null}{product.referencePlan.plans.map(plan => <div key={plan.id}><h4>{plan.name}</h4><p>{referenceGenerationPrompt(product.referencePlan!, plan, creativityMode(product.creativity), product.facts.requirements, CURRENT_MATERIAL)}</p></div>)}</details> : null}</details>
+      <details className={css.advanced}><summary>商品资料与高级选项</summary><p>这些资料用于文案，不能从图片猜测。没有确认的字段可留空，先生成设计草稿。</p><label>实际交付方式<select aria-label="实际交付方式" value={facts.type} onChange={event => setFacts(previous => ({ ...previous, type: event.target.value as ProductType, confirmed: false, authenticityConfirmed: false }))}><option value="unspecified">待确认（先创作设计）</option><option value="physical_felt">实物商品</option><option value="digital_illustration">数字作品</option><option value="digital_portrait">定制数字作品</option></select></label><div className={css.facts}>{(['name', 'materials', 'dimensions', 'packaging', 'processing', 'delivery', 'personalization'] as const).map((key, index) => <label key={key}>{['商品名称（可自动拟定）', '真实材料／数字媒介', '尺寸／分辨率', '包装／文件内容', '制作周期', '交付说明', '可定制项'][index]}<input aria-label={`商品资料 ${key}`} value={facts[key]} onChange={event => setFacts(previous => ({ ...previous, [key]: event.target.value }))} /></label>)}</div><div className={css.checks}><label><input type="checkbox" checked={facts.confirmed} onChange={event => setFacts(previous => ({ ...previous, confirmed: event.target.checked }))} />非空商品资料已核实</label>{facts.type === 'physical_felt' ? <label><input type="checkbox" checked={facts.authenticityConfirmed === true} onChange={event => setFacts(previous => ({ ...previous, authenticityConfirmed: event.target.checked }))} />已确认实物可制作／实际供货</label> : null}<label><input type="checkbox" checked={autoCheck} onChange={event => setAutoCheck(event.target.checked)} />后台自动检查图片</label><label>调用上限<input type="number" min={minimumCalls} max={100} aria-label="调用上限" value={maxCalls} onChange={event => setMaxCalls(Number(event.target.value))} /></label></div><label><input type="checkbox" checked={copyTiming === 'all'} onChange={event => setCopyTiming(event.target.checked ? 'all' : 'selected')} />每张自动准备文案</label><StudioEasterEggCheckbox /><p>本轮 {count} 张预计 {minimumCalls} 次调用。方案不完整时，额度允许会额外分析 1 次。默认先探索图片，确定主设计后准备文案；也可手动为任意选图准备。多角度按需单独生成。</p>{product ? <div className={css.actions}><button type="button" onClick={() => setFacts(structuredClone(product.facts))}>载入当前商品资料</button><button type="button" onClick={() => { void updateFacts() }}>保存资料并更新文案</button><button type="button" onClick={() => { void action('budget', { maxCalls }) }}>调整当前项目上限</button><span>调用额度 {product.calls.length} / {product.options.maxCalls} · 实际金额以平台账单为准</span></div> : null}{product?.images.some(image => image.visualRules) ? <details className={css.report} data-visual-rules-status=""><summary>视觉规则与实际提示词</summary><p>摄影与构图 v1.0 · 以下为已提交任务的规则快照</p>{product.images.filter(image => image.visualRules).map((image, index) => <details key={image.id}><summary>{image.angle ? `${viewAngles.find(angle => angle.value === image.angle)?.label ?? image.angle} · 多角度一致性` : `图片 ${index + 1}`} · {image.visualRules!.adapter}</summary><p>材质：{image.visualRules!.materialPreset ?? (image.visualRules!.multiView?.anchor.inheritedModules.needle_felt_v2_0 ? 'needle_felt_v2_0' : image.visualRules!.multiView?.anchor.inheritedModules.needle_felt_v1_0_2 ? 'needle_felt_v1_0_2' : 'needle_felt_v1_0')}</p><p>部件：{image.visualRules!.profile.components.join('、')}</p><pre className={css.promptSnapshot}>{image.visualRules!.prompt}</pre></details>)}</details> : null}{product?.referencePlan ? <details className={css.report}><summary>查看自动分析与提示词</summary><p>{product.referencePlan.summary}</p><p>{creativityMode(product.creativity) === 'preserve' ? '模型观察（仅供参考）：' : '保留：'}{product.referencePlan.keep.join('、')}</p>{creativityMode(product.creativity) === 'preserve' ? <small>原图决定造型，自动分析不作为新增部件的依据。</small> : null}{product.referencePlan.plans.map(plan => <div key={plan.id}><h4>{plan.name}</h4><p>{referenceGenerationPrompt(product.referencePlan!, plan, creativityMode(product.creativity), product.facts.requirements, CURRENT_MATERIAL)}</p></div>)}</details> : null}</details>
         </div>
-        <aside className={css.rail} aria-label="创作设置"><div className={css.controls}>
+        <aside className={css.rail} aria-label="创作设置">
+          <div className={css.railHeader}>
+            <h3>创作设置</h3>
+            <small>羊毛毡定制</small>
+          </div>
+          <div className={css.controls}>
           <div className={css.taskResolutionRow} data-task-resolution-row="">
-            <label>创作任务<select aria-label="创作任务" value={task} onChange={event => { setTask(event.target.value as CreationTask); if (!photoTouched.current) setPhotography(defaultPhotography(event.target.value)); requestKey.current = '' }}>{creationTasks.map(item => <option key={item.value} value={item.value}>{creativity === 'preserve' && item.value === 'redesign' ? '按原款呈现' : item.label}</option>)}</select></label>
+            <label title={creativity === 'preserve' ? preservationTaskHint(task) : creationTasks.find(item => item.value === task)?.hint}>创作任务<select aria-label="创作任务" value={task} onChange={event => { setTask(event.target.value as CreationTask); if (!photoTouched.current) setPhotography(defaultPhotography(event.target.value)); requestKey.current = '' }}>{creationTasks.map(item => <option key={item.value} value={item.value}>{creativity === 'preserve' && item.value === 'redesign' ? '按原款呈现' : item.label}</option>)}</select></label>
             <label>分辨率<select aria-label="输出分辨率" value={resolution} onChange={event => { setResolution(referenceResolution(event.target.value)); requestKey.current = '' }}>{referenceResolutions.map(value => <option key={value} value={value} disabled={only1K && value !== '1k'}>{value.toUpperCase()}</option>)}</select></label>
           </div>
-          <small className={css.taskResolutionHint}>{creativity === 'preserve' ? preservationTaskHint(task) : creationTasks.find(item => item.value === task)?.hint}{only1K ? ' 当前型号仅支持 1K。' : ''}</small>
+          {creativity === 'preserve' || only1K ? <small className={css.taskResolutionHint}>{creativity === 'preserve' ? preservationTaskHint(task) : ''}{only1K ? ' 当前型号仅支持 1K。' : ''}</small> : null}
           {resolutionIssue ? <small className={css.resolutionWarning} role="status">{resolutionIssue}</small> : null}
-          <div className={css.creativity}><strong>想改多少？</strong><div className={css.creativityOptions} role="radiogroup" aria-label="改动幅度">{creativityOptions.map(option => <button key={option.value} type="button" role="radio" aria-checked={creativity === option.value} onClick={() => chooseCreativity(option.value)}>{option.label}{option.value === 'balanced' ? <span>推荐</span> : null}</button>)}</div><small>{creativityOptions.find(option => option.value === creativity)?.detail}</small></div>
+          <div className={css.creativity}><strong>想改多少？</strong><div className={css.creativityOptions} role="radiogroup" aria-label="改动幅度">{creativityOptions.map(option => <button key={option.value} type="button" role="radio" title={option.detail} aria-checked={creativity === option.value} onClick={() => chooseCreativity(option.value)}>{option.label}{option.value === 'balanced' ? <span>推荐</span> : null}</button>)}</div></div>
           <label>补充想法（可不填）<input aria-label="补充想法（可不填）" value={notes} onChange={event => setNotes(event.target.value)} placeholder={creativity === 'preserve' ? '例如：主体转成针毡，保留现有造型与配件。' : '例如：更可爱一些、圣诞主题、减少复杂配饰'} /></label>
           <PhotographyControls value={photography} onChange={value => { photoTouched.current = true; setPhotography(value); requestKey.current = '' }} />
-          <small data-felt-material-default="">主体使用针刺羊毛毡；服装与配件按设计保留各自材料。按部件整理，不靠配件词表限制创作。</small>
-          </div><div className={css.generateDock}><label className={css.countSlider}>生成数量 <strong>{count} 张</strong><input aria-label="生成图片数量" type="range" min={1} max={4} step={1} value={count} onChange={event => { setCount(Number(event.target.value)); requestKey.current = '' }} /><span><small>1张</small><small>4张</small></span></label><div className={css.generateRow}><button type="button" className={css.primary} disabled={busy || modelSaving || !references.length} onClick={() => { void create() }}>{busy ? '正在提交…' : product ? `再生成 ${count} 张` : creativity === 'preserve' ? `生成 ${count} 张` : `生成 ${count} 个方案`}</button><small>{creativity === 'preserve' ? '同一原款的呈现，不自动探索新造型' : product ? '上一轮保留，新一轮会避免重复方向' : '自动读图与规划，无需填写提示词'}</small></div>
-        </div></aside>
+          </div>
+          <div className={css.generateDock}>
+            {room === 'felt' ? compactModelDock(false) : null}
+            <div className={css.countControl}>
+              <div className={css.countControlHead}>
+                <span>生成数量</span>
+                <div className={css.feltStepper}>
+                  <button type="button" aria-label="减少羊毛毡数量" disabled={count <= 1} onClick={() => { setCount(c => Math.max(1, c - 1)); requestKey.current = '' }}>
+                    <Minus size={12} />
+                  </button>
+                  <strong>{count} 张</strong>
+                  <button type="button" aria-label="增加羊毛毡数量" disabled={count >= 4} onClick={() => { setCount(c => Math.min(4, c + 1)); requestKey.current = '' }}>
+                    <Plus size={12} />
+                  </button>
+                </div>
+              </div>
+              <input aria-label="生成图片数量" type="range" min={1} max={4} step={1} value={count} onChange={event => { setCount(Number(event.target.value)); requestKey.current = '' }} />
+            </div>
+            <div className={css.generateRow}>
+              <button type="button" className={css.primary} disabled={busy || modelSaving || !references.length} onClick={() => { void create() }}>
+                {busy ? '正在提交…' : product ? `再生成 ${count} 张` : creativity === 'preserve' ? `生成 ${count} 张` : `生成 ${count} 个方案`}
+              </button>
+            </div>
+          </div>
+        </aside>
       </section>
     </div>
     </div>
     </div>
     {visited.has('hoop') && <div className={shell.aux} hidden={room !== 'hoop'}>
       {(hoop.warning || resolutionIssue) && <p role="status">{hoop.warning || resolutionIssue}</p>}
-      <HoopStudio {...hoop} openRecord={openRecord.hoop} onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, hoop: recordId }))} />
+      <HoopStudio
+        {...hoop}
+        modelDock={room === 'hoop' ? compactModelDock(true) : undefined}
+        openRecord={openRecord.hoop}
+        onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, hoop: recordId }))}
+      />
     </div>}
     {visited.has('reorder') && <div className={shell.aux} hidden={room !== 'reorder'}>
       {(reorder.warning || resolutionIssue) && <p role="status">{reorder.warning || resolutionIssue}</p>}
@@ -513,7 +754,22 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     </div>}
     {visited.has('charm') && <div className={shell.aux} hidden={room !== 'charm'}>
       {(charm.warning || resolutionIssue) && <p role="status">{charm.warning || resolutionIssue}</p>}
-      <CharmStudio {...charm} openRecord={openRecord.charm} onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, charm: recordId }))} />
+      <CharmStudio
+        {...charm}
+        modelDock={room === 'charm' ? compactModelDock(true) : undefined}
+        openRecord={openRecord.charm}
+        onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, charm: recordId }))}
+      />
+    </div>}
+    {visited.has('leather') && <div className={shell.aux} hidden={room !== 'leather'}>
+      {(leather.warning || resolutionIssue) && <p role="status">{leather.warning || resolutionIssue}</p>}
+      <LeatherStudio
+        {...leather}
+        modelDock={room === 'leather' ? compactModelDock(true) : undefined}
+        openRecord={openRecord.leather}
+        onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, leather: recordId }))}
+      />
     </div>}
   </div>
+  </EasterEggProvider>
 }

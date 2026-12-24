@@ -2,6 +2,7 @@ import { detectImageMime } from '../image-format.ts'
 import type { GenerateRequest } from '../protocol.ts'
 import { charmPrompt, charmRevisePrompt, charmTitle, normalizeCharmSettings, type CharmSettings } from './charm/options.ts'
 import { hoopPrompt, hoopRevisePrompt, hoopTitle, normalizeHoopSettings, type HoopSettings } from './hoop/options.ts'
+import { leatherPrompt, leatherRevisePrompt, leatherTitle, normalizeLeatherSettings, type LeatherSettings } from './leather/options.ts'
 import { isCover, layoutLabels, type ReorderOptions } from './reorder/layout.ts'
 import { reorderOptions, reorderPrompt } from './reorder/prompt.ts'
 import type { ProductStart } from './types.ts'
@@ -23,6 +24,7 @@ export type CreativeJob =
   | { kind: 'hoop'; settings: HoopSettings; hasSubject: boolean; hasCraft: boolean }
   | { kind: 'reorder'; layout?: ReorderOptions; batch?: ReorderBatchSlot[] }
   | { kind: 'charm'; settings: CharmSettings; hasSubject: boolean; hasDetail: boolean }
+  | { kind: 'leather'; settings: LeatherSettings; hasBase: boolean; hasPattern: boolean }
 
 const ratios = ['1:1', '3:4', '4:3', '4:5', '5:4', '2:3', '3:2', '16:9', '9:16', '21:9']
 const reorderEngines = new Set(['local-grid', 'local-rows', 'ai'])
@@ -40,7 +42,7 @@ function reference(value: unknown): string | undefined {
 /** 仅从共享设置读取渠道、模型和画质。提示词、图片用途、张数和调用上限由工作台决定。 */
 export function creativeStart(body: Record<string, unknown>, normalize: (request: GenerateRequest) =>
   { ok: true; request: GenerateRequest } | { ok: false; message: string }): ProductStart {
-  if (body.kind !== 'hoop' && body.kind !== 'reorder' && body.kind !== 'charm') throw new Error('请选择绣绷、贴纸排版或挂饰工作台')
+  if (body.kind !== 'hoop' && body.kind !== 'reorder' && body.kind !== 'charm' && body.kind !== 'leather') throw new Error('请选择绣绷、贴纸排版、挂饰或皮革雕刻工作台')
   const key = String(body.requestKey ?? '')
   if (!/^[a-zA-Z0-9-]{8,72}$/.test(key)) throw new Error('无效请求标识')
   const subject = reference(body.subject), craft = reference(body.craft)
@@ -84,6 +86,26 @@ export function creativeStart(body: Record<string, unknown>, normalize: (request
       job = { kind: 'charm', settings, hasSubject: true, hasDetail: !!craft }
       prompt = charmPrompt(settings, !!craft)
       name = charmTitle(settings)
+      size = settings.ratio
+      count = settings.count
+    }
+  } else if (body.kind === 'leather') {
+    const settings = normalizeLeatherSettings(body.settings)
+    const reviseInstruction = typeof body.reviseInstruction === 'string' ? body.reviseInstruction.trim() : ''
+    if (reviseInstruction) {
+      if (!subject) throw new Error('请先选择一张已生成的皮革成品再修改')
+      job = { kind: 'leather', settings: { ...settings, count: 1 }, hasBase: true, hasPattern: false }
+      prompt = leatherRevisePrompt(settings, reviseInstruction)
+      name = leatherTitle(settings) + ' · 精修'
+      size = settings.ratio
+      count = 1
+    } else {
+      if (settings.mode === 'redesign' && !subject) throw new Error('参考图改款模式请先上传一张参考图')
+      const requested = (body.settings as Partial<LeatherSettings> | undefined)?.count
+      if (requested !== undefined && requested !== settings.count) throw new Error('皮革雕刻每次可生成 1 至 4 张')
+      job = { kind: 'leather', settings, hasBase: !!subject, hasPattern: !!craft }
+      prompt = leatherPrompt(settings, { hasBase: !!subject, hasPattern: !!craft })
+      name = leatherTitle(settings)
       size = settings.ratio
       count = settings.count
     }
@@ -185,7 +207,7 @@ export function creativeStart(body: Record<string, unknown>, normalize: (request
     creative: job, requestKey: job.kind + '-' + key,
     generation: job.kind === 'reorder' ? { ...normalized.request, retryStickerDownload: true } : normalized.request,
     count, maxCalls: count, autoCheck: false,
-    facts: { name, type: 'unspecified', requirements: job.kind === 'hoop' || job.kind === 'charm' ? job.settings.notes : '',
+    facts: { name, type: 'unspecified', requirements: job.kind === 'hoop' || job.kind === 'charm' || job.kind === 'leather' ? job.settings.notes : '',
       materials: '', dimensions: '', packaging: '', processing: '', delivery: '', personalization: '', confirmed: false },
   }
 }
