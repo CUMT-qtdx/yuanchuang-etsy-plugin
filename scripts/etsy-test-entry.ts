@@ -48,4 +48,6 @@ export { LEATHER_RULES_VERSION, leatherModes, leatherProducts, leatherBlankStyle
 export { detectGrid, detectStickerRows, shuffleSlotOrder } from '../src/etsy/reorder/grid.ts'
 export { reorderOptions, reorderPrompt } from '../src/etsy/reorder/prompt.ts'
 export { STUDIO_MODULES, studioModuleMeta, isWorkroomId, isAuxiliaryWorkroom } from '../src/studios/registry.ts'
+export { listRulePackStatuses, checkRemoteRulePacks, syncRemoteRulePacks, applyRemoteRulePack, resetRulePack, applyRulePackAppendix, clearRulePackCache, validateRulePack } from '../src/studios/rule-packs.ts'
+export { creativeStart } from '../src/etsy/creative.ts'
 export { hoopPrompt, hoopRevisePrompt, hoopBows, hoopMaterials } from '../src/etsy/hoop/options.ts'

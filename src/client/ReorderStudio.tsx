@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { detectGrid, evenCuts, gridCount, MAX_DIVISIONS, type Grid, type Tile } from '../etsy/reorder/grid.ts'
 import { detectStack, isCover, layoutLabels, pickCreativeShape, type CoverShape, type ReorderOptions, type StickerLayout } from '../etsy/reorder/layout.ts'
+import { wantsNonSquareShape } from '../etsy/reorder/prompt.ts'
 import {
   exampleFile, exampleUrl, openSheet, readSubject, sortRowSheet, sortSheet,
   type ReorderSheet,
@@ -31,6 +32,9 @@ interface BatchResult {
   count?: number
   tiles?: Tile[]
   order?: number[]
+  model?: string
+  quality?: string
+  durationMs?: number
   metadata?: GenerationMetadata
   blobUrl?: boolean
 }
@@ -83,6 +87,9 @@ function buildRecordResults(record: StudioRecord): BatchResult[] {
     recordId: record.id,
     layout,
     customLayout,
+    model: image.model,
+    quality: image.quality,
+    durationMs: image.durationMs,
     metadata: image.metadata,
     blobUrl: false,
   }))
@@ -98,6 +105,9 @@ function slotToResult(recordId: string, slot: ReorderBatchSlotRecord): BatchResu
       recordId,
       layout,
       customLayout: layout === 'auto' && !!slot.layout?.notes,
+      model: slot.model,
+      quality: slot.quality,
+      durationMs: slot.durationMs,
       metadata: slot.metadata,
       blobUrl: false,
     }
@@ -539,13 +549,18 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
 
   function nextLayoutFor(item: BatchItem, batchUsed: CoverShape[]): { layout: CoverShape; custom: boolean } {
     const trimmed = notes.trim()
-    if (trimmed) return { layout: 'auto', custom: true }
-    const sourceShape = detectStack(item.sheet.raster)
-    const picked = pickCreativeShape({
-      sourceShape,
-      exclude: [...batchUsed, ...item.usedLayouts],
-    })
-    return { layout: picked, custom: false }
+    // 默认输出标准方形主图；只有补充要求中明确提到其他形状或“随便设计/随机”时，才切换为异形/随机创意排版。
+    if (wantsNonSquareShape(trimmed)) {
+      const asksRandomOnly = /随便|随意|自由|随机|创意形状|其他形状|不限形状|\b(?:random|creative|any shape|freeform)\b/i.test(trimmed)
+        && !/心形|爱心|圆形|圆圈|圆环|花环|扇形|折扇|银杏|云朵|月牙|新月|拱门|丝带|瀑布|星芒|蝴蝶结|花瓣|散铺|\b(?:heart|circle|round|wreath|fan|ginkgo|cloud|crescent|moon|arch|ribbon|starburst|bowtie|scatter)\b/i.test(trimmed)
+      if (asksRandomOnly) {
+        const sourceShape = detectStack(item.sheet.raster)
+        const picked = pickCreativeShape({ sourceShape, exclude: [...batchUsed, ...item.usedLayouts] })
+        return { layout: picked, custom: false }
+      }
+      return { layout: 'auto', custom: true }
+    }
+    return { layout: 'square', custom: false }
   }
 
   async function addFiles(files?: File[]): Promise<void> {
@@ -1211,8 +1226,8 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
           {aiItems.length > 0 && (
             <div className={css.section}>
               <div className={css.heading}>
-                <h3><Sparkles size={16}/>AI 创意随机排版</h3>
-                <small>自动随机 · 批内不撞款</small>
+                <h3><Sparkles size={16}/>AI 主图重排设置</h3>
+                <small>默认方形主图 · 人物原样重排</small>
               </div>
               <label className={css.notesBox}>
                 <span>补充要求（可选）</span>
@@ -1222,7 +1237,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                   disabled={locked}
                   value={notes}
                   onChange={e => setNotes(e.target.value)}
-                  placeholder="留空自动创意随机；可指定如：银杏叶扇形展开、不要手、排成复古拱门"
+                  placeholder="默认方形满铺；如需心形/圆形/扇形等其他形状或填「随便设计」请在此说明"
                 />
               </label>
             </div>
@@ -1398,13 +1413,22 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                 )}
 
                 <div className={css.resultItemFoot}>
-                  <small className={css.metaText} title={item.result?.metadata ? metadataHint(item.result.metadata) : undefined}>
-                    {item.result
-                      ? item.result.engine === 'ai' && item.result.metadata
-                        ? metadataLabel(item.result.metadata)
-                        : '本机无损 PNG · 无 AI 元数据'
-                      : isAi ? '建议顶部选 GPT 生图' : '本机免费无损'}
-                  </small>
+                  <div className={css.metaGroup}>
+                    {item.result?.engine === 'ai' && item.result.model ? (
+                      <span className={css.modelPill} data-reorder-model-tag="">
+                        {item.result.model}
+                        {item.result.quality && item.result.quality !== 'auto' ? ` · ${item.result.quality.toUpperCase()}` : ''}
+                        {item.result.durationMs && item.result.durationMs > 0 ? ` · ${Math.max(1, Math.round(item.result.durationMs / 1000))}s` : ''}
+                      </span>
+                    ) : null}
+                    <small className={css.metaText} title={item.result?.metadata ? metadataHint(item.result.metadata) : undefined}>
+                      {item.result
+                        ? item.result.engine === 'ai' && item.result.metadata
+                          ? metadataLabel(item.result.metadata)
+                          : '本机无损 PNG · 无 AI 元数据'
+                        : isAi ? '默认方形主图 · 建议顶部选 GPT 生图' : '本机免费无损'}
+                    </small>
+                  </div>
                   <div className={css.btnRow}>
                     <button type="button" className={css.ghostBtn} disabled={locked || (item.mode === 'local-grid' && gridCount(item.grid) < 2)}
                       onClick={() => { void processSingle(item.id) }}>

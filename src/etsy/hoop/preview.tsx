@@ -150,6 +150,60 @@ export function HoopPreview({ settings }: { settings: HoopSettings }): React.JSX
         <stop stopColor="#fff" stopOpacity=".11"/><stop offset=".8" stopColor="#70401b" stopOpacity=".03"/><stop offset="1" stopColor="#412918" stopOpacity=".24"/>
       </radialGradient>
     </defs>
+    {settings.scene === 'nursery-wall' && (
+      <g opacity=".9">
+        <circle cx="200" cy="24" r="4.5" fill="#b48a4e" stroke="#6c4f26" strokeWidth="1.2" />
+        <line x1="200" y1="28" x2="200" y2="54" stroke="#9e8a72" strokeWidth="1.4" strokeDasharray="2 2" opacity=".65" />
+        <g opacity=".72">
+          <rect x="-12" y="344" width="424" height="12" rx="4" fill="#d9c1a0" stroke="#b99c74" strokeWidth="1" />
+          {[32, 82, 132, 182, 232, 282, 332, 378].map(x => (
+            <rect key={x} x={x} y="354" width="11" height="34" rx="3" fill="#e5d0b1" stroke="#c4a984" strokeWidth=".9" />
+          ))}
+          <path d="M276 346 Q320 330 398 345 L398 386 L284 386 Z" fill="#efe7d8" stroke="#d5cab7" strokeWidth="1.1" />
+        </g>
+      </g>
+    )}
+    {settings.scene === 'wood-easel' && (
+      <g>
+        <g opacity=".45">
+          <ellipse cx="352" cy="76" rx="44" ry="22" transform="rotate(-24 352 76)" fill="#587c54" />
+          <ellipse cx="372" cy="118" rx="36" ry="18" transform="rotate(14 372 118)" fill="#496c46" />
+          <ellipse cx="332" cy="40" rx="28" ry="14" transform="rotate(-48 332 40)" fill="#6f9468" />
+        </g>
+        <rect x="-10" y="328" width="420" height="60" fill="#c79563" stroke="#9c6a3c" strokeWidth="1.2" />
+        <path d="M193 48 L122 368 L138 368 L200 68 L262 368 L278 368 L207 48 Z" fill="#8b5a34" stroke="#5b371d" strokeWidth="1.2" />
+        <rect x="116" y="336" width="168" height="13" rx="3" fill="#9a673e" stroke="#5b371d" strokeWidth="1.2" />
+      </g>
+    )}
+    {settings.scene === 'craft-flatlay' && (
+      <g opacity=".88">
+        <g transform="translate(46 58) rotate(-28)">
+          <circle cx="-12" cy="0" r="11" fill="none" stroke="#a68144" strokeWidth="3.2" />
+          <circle cx="12" cy="0" r="11" fill="none" stroke="#a68144" strokeWidth="3.2" />
+          <path d="M-4 8 L5 52 L1 56 L-9 10 Z" fill="#b79150" stroke="#785a2a" strokeWidth=".8" />
+          <path d="M4 8 L-5 52 L-1 56 L9 10 Z" fill="#c7a362" stroke="#785a2a" strokeWidth=".8" />
+          <circle cx="0" cy="24" r="2.2" fill="#6d4f22" />
+        </g>
+        <g transform="translate(342 324)">
+          <ellipse cx="0" cy="0" rx="26" ry="18" fill="#f7f0df" stroke="#ded3bc" strokeWidth="1" />
+          <ellipse cx="14" cy="-8" rx="18" ry="14" fill="#f3dd9b" stroke="#dcc278" strokeWidth="1" />
+          <ellipse cx="-14" cy="10" rx="15" ry="11" fill="#fbf6ea" stroke="#e4dac6" strokeWidth=".9" />
+        </g>
+      </g>
+    )}
+    {settings.scene === 'gift-box' && (
+      <g>
+        <rect x="44" y="14" width="312" height="352" rx="8" fill="#c59c6d" stroke="#8f673e" strokeWidth="2.5" style={{ filter: 'drop-shadow(0 8px 12px rgba(48,28,12,0.22))' }} />
+        <rect x="58" y="28" width="284" height="324" rx="5" fill="#f9f7f2" stroke="#b3885a" strokeWidth="1.5" />
+        <path d="M58 66 Q128 46 200 62 T342 56 M58 312 Q142 332 222 316 T342 326 M88 28 Q74 168 86 352 M314 28 Q326 182 312 352" fill="none" stroke="#e6dfd2" strokeWidth="1.4" />
+      </g>
+    )}
+    {settings.scene === 'custom' && (
+      <g opacity=".78">
+        <rect x="136" y="4" width="128" height="22" rx="11" fill="#1d4d3e" opacity=".82" />
+        <text x="200" y="19" textAnchor="middle" fill="#fffdf9" fontSize="11" fontWeight="600">自定义拍摄背景</text>
+      </g>
+    )}
     {settings.scene === 'hand' && <path d="M32 380Q38 341 49 320L25 274Q24 253 56 254L91 259L131 319L108 380" fill="#dcaa8a" />}
     <g style={{ filter: 'drop-shadow(2px 7px 6px #3f281731) drop-shadow(1px 2px 1px #40240d33)' }}>
       {settings.bow === 'none' && (

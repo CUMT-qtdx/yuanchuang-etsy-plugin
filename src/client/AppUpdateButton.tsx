@@ -1,8 +1,22 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { PLUGIN_VERSION, UPDATE_API, type UpdateInfo, type UpdateProgress } from '../protocol.ts'
+import type { WorkroomId } from '../studios/registry.ts'
+import { etsyCall } from './etsy-api.ts'
 import css from './app-update.module.css'
 import { renderMarkdown } from './markdown.tsx'
+
+interface RulePackRow {
+  workroom: WorkroomId
+  label: string
+  moduleVersion: string
+  builtinRuleVersion: string
+  activeRuleVersion: string
+  source: 'builtin' | 'hot-updated'
+  summary: string
+  remoteRuleVersion?: string
+  updateAvailable: boolean
+}
 
 const AUTO_OPEN_KEY = 'dsh-imagegen:update-auto-opened-version'
 const autoOpenedInSession = new Set<string>()
@@ -38,7 +52,83 @@ export function AppUpdateButton(): React.JSX.Element {
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [checking, setChecking] = useState(false)
+  const [rulePacks, setRulePacks] = useState<RulePackRow[]>([])
+  const [ruleBusy, setRuleBusy] = useState(false)
+  const [ruleNotice, setRuleNotice] = useState('')
+  const [ruleOpen, setRuleOpen] = useState(false)
   const live = useRef(true)
+
+  const loadRulePacks = useCallback(async (remote = false): Promise<void> => {
+    setRuleBusy(true)
+    if (remote) {
+      setRuleOpen(true)
+      setRuleNotice('正在检查并同步最新提示词规则…')
+    }
+    try {
+      const res = await etsyCall<{
+        items: RulePackRow[]
+        updated?: Array<{ workroom: WorkroomId; label: string; ruleVersion: string; summary: string }>
+      }>(remote ? 'rule-packs-check' : 'rule-packs-status')
+      if (live.current && Array.isArray(res?.items)) {
+        setRulePacks(res.items)
+        if (remote) {
+          const updated = Array.isArray(res.updated) ? res.updated : []
+          if (updated.length > 0) {
+            const detail = updated.map(u => `${u.label}（${u.ruleVersion}）`).join('、')
+            setRuleNotice(`✓ ${detail} 已完成规则更新，立即生效（无需重启）`)
+          } else {
+            const avail = res.items.filter(item => item.updateAvailable)
+            if (avail.length > 0) {
+              setRuleNotice(`发现 ${avail.length} 个工作台规则包可更新`)
+            } else {
+              setRuleNotice('✓ 全部 5 个工作台规则已是最新（启动时自动静默同步，无需重启）')
+            }
+          }
+        }
+      }
+    } catch (caught) {
+      if (live.current && remote) {
+        const msg = caught instanceof Error ? caught.message : ''
+        setRuleNotice(msg ? `暂未连上规则更新源（${msg}），当前内置规则正常使用` : '暂未连上规则更新源，当前内置规则正常使用')
+      }
+    } finally {
+      if (live.current) setRuleBusy(false)
+    }
+  }, [])
+
+  const applyPack = async (workroom: WorkroomId): Promise<void> => {
+    setRuleBusy(true); setRuleNotice('')
+    try {
+      const res = await etsyCall<{ items: RulePackRow[] }>('rule-packs-apply', { workroom })
+      if (live.current) {
+        setRulePacks(res.items)
+        setRuleNotice('已热更新该工作台提示词规则，下次出图立即生效（无需重启）')
+      }
+    } catch (caught) {
+      if (live.current) setRuleNotice(caught instanceof Error ? caught.message : '规则包更新失败')
+    } finally {
+      if (live.current) setRuleBusy(false)
+    }
+  }
+
+  const resetPack = async (workroom: WorkroomId): Promise<void> => {
+    setRuleBusy(true); setRuleNotice('')
+    try {
+      const res = await etsyCall<{ items: RulePackRow[] }>('rule-packs-reset', { workroom })
+      if (live.current) {
+        setRulePacks(res.items)
+        setRuleNotice('已还原为安装包内置默认规则')
+      }
+    } catch (caught) {
+      if (live.current) setRuleNotice(caught instanceof Error ? caught.message : '还原失败')
+    } finally {
+      if (live.current) setRuleBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    if (open && rulePacks.length === 0) void loadRulePacks(false)
+  }, [open, rulePacks.length, loadRulePacks])
   const autoApply = useRef(false)
   const applying = useRef(false)
   const shownFailure = useRef<number>()
@@ -208,6 +298,47 @@ export function AppUpdateButton(): React.JSX.Element {
         {progress?.phase === 'failed' ? <p>若重启后仍是旧版，请从「应用 → 退出」完全退出，再运行
           <a href="https://github.com/CUMT-qtdx/yuanchuang-etsy-plugin/releases/latest" target="_blank" rel="noreferrer">最新安装包</a>。
         </p> : null}
+        <details
+          className={css.rulePacksBox}
+          data-rule-packs-panel=""
+          open={ruleOpen}
+          onToggle={event => setRuleOpen(event.currentTarget.open)}
+        >
+          <summary>
+            <span>五工作台提示词规则包（免重启自动热更）</span>
+            <button
+              type="button"
+              className={css.ruleCheckBtn}
+              disabled={ruleBusy}
+              onClick={event => { event.preventDefault(); event.stopPropagation(); void loadRulePacks(true) }}
+            >
+              {ruleBusy ? '检查中…' : '检查规则更新'}
+            </button>
+          </summary>
+          {ruleNotice ? <p className={css.ruleNotice} role="status">{ruleNotice}</p> : null}
+          <div className={css.ruleList}>
+            {rulePacks.map(item => (
+              <div key={item.workroom} className={css.ruleRow} data-rule-workroom={item.workroom}>
+                <div className={css.ruleInfo}>
+                  <strong>{item.label}</strong>
+                  <small>{item.activeRuleVersion}{item.source === 'hot-updated' ? ' · 已热更' : ' · 内置'}</small>
+                </div>
+                <div className={css.ruleBtns}>
+                  {item.updateAvailable ? (
+                    <button type="button" disabled={ruleBusy} onClick={() => { void applyPack(item.workroom) }}>
+                      更新至 {item.remoteRuleVersion}
+                    </button>
+                  ) : null}
+                  {item.source === 'hot-updated' ? (
+                    <button type="button" disabled={ruleBusy} onClick={() => { void resetPack(item.workroom) }}>
+                      还原内置
+                    </button>
+                  ) : null}
+                </div>
+              </div>
+            ))}
+          </div>
+        </details>
         <div className={css.actions}>
           <button type="button" className={css.cancelBtn} disabled={locking} onClick={dismiss}>{hasUpdate ? '取消' : '关闭'}</button>
           {hasUpdate

@@ -16,8 +16,8 @@ test('皮革雕刻工作台已注册为正式工作台并配备规则版本', ()
   assert.equal(leatherProducts.length, 3)
   assert.equal(leatherBlankStyles.length, 6)
   assert.equal(leatherDisplays.length, 2)
-  assert.equal(leatherColors.length, 10)
-  assert.equal(leatherScenes.length, 5)
+  assert.equal(leatherColors.length, 17)
+  assert.equal(leatherScenes.length, 8)
 })
 
 test('默认与异常配置归一化安全落回有效值，张数严格限制 1～4 张', () => {

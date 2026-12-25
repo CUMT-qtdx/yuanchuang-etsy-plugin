@@ -15,6 +15,8 @@ import { PhotographyControls } from './PhotographyControls.tsx'
 import { REFERENCE_RESOLUTION_KEY, referenceResolution, referenceResolutions, referenceModelOnly1K, referenceResolutionIssue, type ReferenceResolution } from './reference-resolution.ts'
 import { CURRENT_MATERIAL } from '../etsy/felt/material-v1-0-2.ts'
 import { defaultPhotography, normalizePhotography, type PhotographySettings } from '../etsy/felt/photography-options.ts'
+import type { CreativeBatchMode } from '../etsy/creative.ts'
+import { BatchModeBar } from './CreativeExtras.tsx'
 import { FinalDesignPanel } from './FinalDesignPanel.tsx'
 import { creationTasks, viewAngles } from '../etsy/creation-flow.ts'
 import { CreationHistory } from './CreationHistory.tsx'
@@ -39,11 +41,31 @@ import { GravityEffect } from './easter-eggs/GravityEffect.tsx'
 import type { ProgressThemeId } from './generation-progress-themes.ts'
 import { studioAsset, useCreativeStudio, type Workroom } from './creative-studio.ts'
 import { readRoomOrder, resolveInitialRoom, writeRoomOrder, writeSessionRoom } from './studio-order.ts'
-import { type AuxiliaryWorkroomId, type WorkroomId } from '../studios/registry.ts'
+import { STUDIO_MODULES, type AuxiliaryWorkroomId, type WorkroomId } from '../studios/registry.ts'
+import { readRoomModelPrefs, resolveRoomModelChoice, writeRoomModelPrefs, type RoomModelPrefs } from './studio-model-prefs.ts'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
 import shell from './studio-navigation.module.css'
 
 const blank: ProductFacts = { name: '', type: 'unspecified', requirements: '', materials: '', dimensions: '', packaging: '', processing: '', delivery: '', personalization: '', confirmed: false, authenticityConfirmed: false }
+const FELT_SUITE_SCENES: ReadonlyArray<{ id: string; label: string }> = [
+  { id: 'natural-tabletop', label: '木质桌面' },
+  { id: 'white-studio', label: '纯白影棚' },
+  { id: 'home-lifestyle', label: '温暖家居' },
+  { id: 'seasonal-lifestyle', label: '节日主题' },
+  { id: 'hanging-display', label: '悬挂展示' },
+  { id: 'flat-lay', label: '俯拍平铺' },
+  { id: 'woodland-moss', label: '森林苔藓' },
+  { id: 'hand-held', label: '掌心手持' },
+]
+function feltImageTag(product: EtsyProduct | undefined, img: ProductImage | undefined): string {
+  if (!product || !img) return ''
+  const model = img.renderSettings?.model ?? img.slotRequest?.model ?? product.request.model
+  const quality = img.renderSettings?.quality ?? img.slotRequest?.quality ?? product.request.quality
+  const started = img.generation.startedAt
+  const finished = img.generation.finishedAt
+  const dur = started && finished && finished >= started ? `${Math.max(1, Math.round((finished - started) / 1000))}s` : ''
+  return [model, quality && quality !== 'auto' ? quality.toUpperCase() : '', dur].filter(Boolean).join(' · ')
+}
 const directionIcons = [Shirt, Smile, Sparkles, Layers, Palette, Scissors, Shapes, Heart]
 const newProjectKey = '__new__'
 const stageText: Record<string, string> = { queued: '等待中', running: '生成中', completed: '已完成', failed: '未成功', unknown: '需核对', cancelled: '已取消', skipped: '未执行' }
@@ -108,16 +130,26 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     try { return referenceResolution(localStorage.getItem(REFERENCE_RESOLUTION_KEY), referenceResolution(props.request().quality)) }
     catch { return '2k' }
   })
+  const [roomOrder, setRoomOrder] = useState<WorkroomId[]>(() => readRoomOrder())
+  const [room, setRoom] = useState<Workroom>(() => resolveInitialRoom(readRoomOrder()))
+  const [roomModels, setRoomModels] = useState<RoomModelPrefs>(() => readRoomModelPrefs())
   const currentRequest = props.request()
-  const currentChannel = props.channels?.find(channel => channel.id === currentRequest.channelId)
-  const wireModel = currentChannel?.models.find(model => model.alias === currentRequest.model)?.id ?? currentRequest.upstream ?? currentRequest.model
+  const hostModelChoice: ModelPickerValue = { channelId: currentRequest.channelId ?? '', model: currentRequest.model }
+  const roomReqFor = (targetRoom: WorkroomId): GenerateRequest => {
+    const resolved = resolveRoomModelChoice(targetRoom, roomModels, hostModelChoice, props.channels)
+    return { ...currentRequest, channelId: resolved.choice.channelId, model: resolved.choice.model, quality: resolution }
+  }
+  const activeResolved = resolveRoomModelChoice(room, roomModels, hostModelChoice, props.channels)
+  const activeRequest = (): GenerateRequest => ({ ...props.request(), channelId: activeResolved.choice.channelId, model: activeResolved.choice.model })
+  const currentChannel = props.channels?.find(channel => channel.id === activeResolved.choice.channelId)
+  const wireModel = currentChannel?.models.find(model => model.alias === activeResolved.choice.model)?.id ?? currentRequest.upstream ?? activeResolved.choice.model
   const only1K = referenceModelOnly1K(wireModel)
-  const resolutionIssue = referenceResolutionIssue({ ...currentRequest, quality: resolution }, props.channels)
+  const resolutionIssue = referenceResolutionIssue({ ...activeRequest(), quality: resolution }, props.channels)
   useEffect(() => { try { localStorage.setItem(REFERENCE_RESOLUTION_KEY, resolution) } catch { /* 存储不可用时，本页选择仍生效。 */ } }, [resolution])
   useEffect(() => { if (only1K && resolution !== '1k') setResolution('1k') }, [only1K, resolution])
   const [photography, setPhotography] = useState<PhotographySettings>(() => { const defaults = defaultPhotography(); try { const size = props.request().size; return { ...defaults, aspect_ratio: size !== 'auto' ? size : defaults.aspect_ratio } } catch { return defaults } })
   const photoTouched = useRef(false)
-  const generationRequest = (): GenerateRequest => ({ ...props.request(), quality: resolution, size: photography.aspect_ratio, photography, materialPreset: CURRENT_MATERIAL })
+  const generationRequest = (): GenerateRequest => ({ ...roomReqFor('felt'), size: photography.aspect_ratio, photography, materialPreset: CURRENT_MATERIAL })
   const countByMode = useRef<Record<CreativityMode, number>>({ preserve: 1, gentle: 4, balanced: 4, bold: 4 })
   const [creativity, setCreativity] = useState<CreativityMode>('balanced'), [autoCheck, setAutoCheck] = useState(true), [maxCalls, setMaxCalls] = useState(100)
   const [products, setProducts] = useState<EtsyProduct[]>([]), [groups, setGroups] = useState<CreationGroup[]>([]), [id, setId] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState('')
@@ -126,13 +158,38 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const [editing, setEditing] = useState(false), [actionBusy, setActionBusy] = useState(false)
   const [imagePreview, setImagePreview] = useState<{ images: CreationPreviewImage[]; index: number }>()
   const [modelSaving, setModelSaving] = useState(false)
-  const [roomOrder, setRoomOrder] = useState<WorkroomId[]>(() => readRoomOrder())
-  const [room, setRoom] = useState<Workroom>(() => resolveInitialRoom(readRoomOrder()))
   const [openRecord, setOpenRecord] = useState<Partial<Record<AuxiliaryWorkroomId, { id: string }>>>({})
   const [selectedAux, setSelectedAux] = useState<Partial<Record<AuxiliaryWorkroomId, string>>>({})
   const [visited, setVisited] = useState(() => new Set<Workroom>([room]))
   const [feltDrag, setFeltDrag] = useState(false)
   const feltDropRef = useRef<((files: File[]) => void) | null>(null)
+  const [feltBatchMode, setFeltBatchMode] = useState<CreativeBatchMode>('standard')
+  const [feltSuiteScenes, setFeltSuiteScenes] = useState<string[]>(['natural-tabletop', 'white-studio', 'home-lifestyle', 'seasonal-lifestyle'])
+  const feltCurrentChoice = resolveRoomModelChoice('felt', roomModels, hostModelChoice, props.channels).choice
+  const [feltCompareA, setFeltCompareA] = useState<{ channelId: string; model: string } | undefined>(() => {
+    if (feltCurrentChoice.model) return feltCurrentChoice
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    return flat[0]
+  })
+  const [feltCompareB, setFeltCompareB] = useState<{ channelId: string; model: string } | undefined>(() => {
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    const a = feltCurrentChoice.model ? feltCurrentChoice : flat[0]
+    return flat.find(item => !(item.channelId === a?.channelId && item.model === a?.model)) ?? flat[1] ?? flat[0]
+  })
+  useEffect(() => {
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    if (!flat.length) return
+    const nextA = feltCurrentChoice.model && flat.some(item => item.channelId === feltCurrentChoice.channelId && item.model === feltCurrentChoice.model)
+      ? feltCurrentChoice
+      : (feltCompareA?.model ? feltCompareA : flat[0])
+    if (nextA && (!feltCompareA?.model || (feltCurrentChoice.model && (feltCurrentChoice.model !== feltCompareA.model || feltCurrentChoice.channelId !== feltCompareA.channelId)))) {
+      setFeltCompareA(nextA)
+    }
+    if (!feltCompareB?.model || (nextA && feltCompareB.channelId === nextA.channelId && feltCompareB.model === nextA.model)) {
+      const alt = flat.find(item => !(item.channelId === nextA?.channelId && item.model === nextA?.model)) ?? flat[1] ?? flat[0]
+      if (alt) setFeltCompareB(alt)
+    }
+  }, [props.channels, feltCurrentChoice.channelId, feltCurrentChoice.model])
   const switchTo = (next: Workroom): void => {
     if (next === room) return
     document.querySelector('[data-export-notice][data-persistent="false"]')?.remove()
@@ -142,22 +199,36 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const handleReorder = (nextOrder: WorkroomId[]): void => {
     setRoomOrder(writeRoomOrder(nextOrder))
   }
-  const shared = { ...currentRequest, quality: resolution }
-  const hoop = useCreativeStudio('hoop', room === 'hoop', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, hoop: createdId })))
-  const reorder = useCreativeStudio('reorder', room === 'reorder', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, reorder: createdId })))
-  const charm = useCreativeStudio('charm', room === 'charm', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, charm: createdId })))
-  const leather = useCreativeStudio('leather', room === 'leather', shared, modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, leather: createdId })))
+  const hoop = useCreativeStudio('hoop', room === 'hoop', roomReqFor('hoop'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, hoop: createdId })))
+  const reorder = useCreativeStudio('reorder', room === 'reorder', roomReqFor('reorder'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, reorder: createdId })))
+  const charm = useCreativeStudio('charm', room === 'charm', roomReqFor('charm'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, charm: createdId })))
+  const leather = useCreativeStudio('leather', room === 'leather', roomReqFor('leather'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, leather: createdId })))
   const studio = room === 'hoop' ? hoop : room === 'charm' ? charm : room === 'leather' ? leather : reorder
-  const modelSyncKey = `${currentRequest.channelId ?? ''}\u0000${currentRequest.model}\u0000${(props.channels ?? []).map(c => `${c.id}:${c.models.map(m => m.alias).join(',')}`).join('|')}`
+  const roomLabel = STUDIO_MODULES.find(m => m.id === room)?.label ?? '当前'
+  const saveRoomModel = async (choice: ModelPickerValue): Promise<void> => {
+    const nextPrefs: RoomModelPrefs = { ...roomModels, [room]: choice }
+    setRoomModels(nextPrefs)
+    writeRoomModelPrefs(nextPrefs)
+    await props.onModelsSaved?.(choice)
+  }
+  const applyModelAllRooms = async (choice: ModelPickerValue): Promise<void> => {
+    setRoomModels({})
+    writeRoomModelPrefs({})
+    await props.onModelsSaved?.(choice)
+  }
+  const modelSyncKey = `${room}\u0000${activeResolved.choice.channelId}\u0000${activeResolved.choice.model}\u0000${(props.channels ?? []).map(c => `${c.id}:${c.models.map(m => m.alias).join(',')}`).join('|')}`
   const compactModelDock = (includeResolution: boolean): React.JSX.Element => (
     <StudioModelPanel
       variant="compact"
-      request={props.request}
+      request={activeRequest}
       syncKey={modelSyncKey}
+      roomLabel={roomLabel}
+      roomCustomModel={activeResolved.isCustom}
       resolution={resolution}
       only1K={only1K}
       onResolutionChange={includeResolution ? setResolution : undefined}
-      onSaved={props.onModelsSaved}
+      onSaved={saveRoomModel}
+      onApplyAllRooms={applyModelAllRooms}
       onSaving={setModelSaving}
     />
   )
@@ -183,7 +254,8 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   }, [chosen?.id, product?.id])
   const references: ReferenceDraft[] = referenceDraft ?? product?.referenceFiles.map((file, index) => ({ src: asset(product, file), name: `参考图${index + 1}`, role: product.designReferences?.[index]?.role ?? (index === 0 ? 'subject' : 'detail'), note: product.designReferences?.[index]?.note ?? '' })) ?? []
   const chooseCreativity = (mode: CreativityMode): void => { countByMode.current[creativity] = count; setCreativity(mode); setCount(countByMode.current[mode]); requestKey.current = '' }
-  const minimumCalls = 1 + count * (1 + (autoCheck ? 1 : 0) + (copyTiming === 'all' ? 1 : 0))
+  const effectiveFeltCount = feltBatchMode === 'suite' ? feltSuiteScenes.length : feltBatchMode === 'ab-compare' ? 2 : count
+  const minimumCalls = 1 + effectiveFeltCount * (1 + (autoCheck ? 1 : 0) + (copyTiming === 'all' ? 1 : 0))
   useEffect(() => { try { localStorage.setItem('etsy-reference-facts', JSON.stringify(facts)) } catch { /* 模板保存失败不影响宿主结果。 */ } }, [facts])
   useEffect(() => {
     let disposed = false, refreshing = false, firstRefresh = true
@@ -298,7 +370,25 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
         if (!dataUrl.startsWith('data:')) { const response = await fetch(dataUrl); if (!response.ok) throw new Error('参考图读取失败'); dataUrl = await asDataUrl(await response.blob()) }
         return { dataUrl, role: index === 0 ? 'subject' : reference.role, note: reference.note }
       }))
-      const next = await etsyCall<EtsyProduct>('reference', { requestKey: requestKey.current, references: referenceInputs, count, creationTask: task, photography, copyTiming, facts, notes, creativity, maxCalls, autoCheck, generation: generationRequest(), ...(product ? { previousProjectId: product.id } : {}) })
+      const next = await etsyCall<EtsyProduct>('reference', {
+        requestKey: requestKey.current,
+        references: referenceInputs,
+        count: effectiveFeltCount,
+        batchMode: feltBatchMode,
+        ...(feltBatchMode === 'suite' ? { suiteScenes: feltSuiteScenes } : {}),
+        ...(feltBatchMode === 'ab-compare' && feltCompareA ? { compareModelA: feltCompareA } : {}),
+        ...(feltBatchMode === 'ab-compare' && feltCompareB ? { compareModel: feltCompareB } : {}),
+        creationTask: task,
+        photography,
+        copyTiming,
+        facts,
+        notes,
+        creativity,
+        maxCalls: Math.max(maxCalls, minimumCalls),
+        autoCheck,
+        generation: generationRequest(),
+        ...(product ? { previousProjectId: product.id } : {}),
+      })
       restoreRecent.current = false; currentId.current = next.id; setId(next.id); setReferenceDraft(undefined); accept(next); editor.reset(); setEditing(false); requestKey.current = ''
       try { localStorage.setItem('etsy-reference-current', next.id) } catch { /* 不影响宿主保存。 */ }
     } catch (caught) { setError(caught instanceof Error ? caught.message : '提交失败') }
@@ -530,9 +620,12 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
       <div className={css.studio + ' ' + css.sharedControls}>
         <StudioModelPanel
           variant="bar"
-          request={props.request}
+          request={activeRequest}
           syncKey={modelSyncKey}
-          onSaved={props.onModelsSaved}
+          roomLabel={roomLabel}
+          roomCustomModel={activeResolved.isCustom}
+          onSaved={saveRoomModel}
+          onApplyAllRooms={applyModelAllRooms}
           onSaving={setModelSaving}
         />
         <label className={css.sharedResolution}>AI 分辨率
@@ -623,6 +716,11 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
                 ))}
               </div>
             ) : null}
+            <div className={css.feltHeroMeta}>
+              {chosen.slotLabel ? <span className={css.feltMetaPill}>{chosen.slotLabel}</span> : null}
+              {feltImageTag(product, chosen) ? <span className={css.feltMetaPill} data-felt-model-tag="">{feltImageTag(product, chosen)}</span> : null}
+              {chosen.metadata ? <small title={metadataHint(chosen.metadata)}>{metadataLabel(chosen.metadata)}</small> : null}
+            </div>
           </section>
         ) : null}
         <DesignReferences
@@ -673,7 +771,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
             const oldQuality = !!image?.report && (image.qualityFactsRevision ?? 1) !== (product?.factsRevision ?? 1)
             return <article className={css.design} key={image?.id ?? plan.id} data-design-plan={plan.id} data-creation-image={image?.id ?? plan.id} data-selected={selected ? 'true' : undefined}>
               <div className={css.designImage}>{image?.files[0] && product ? <button type="button" className={css.previewTrigger} aria-label={`查看大图：${plan.name}`} onClick={() => openImage(image.id)}><img src={asset(product, image.files[0])} alt={`设计方案 ${index + 1}`} /><span className={css.previewHint}>点击查看大图</span></button> : <div className={css.placeholder}><span>0{index + 1}</span><small>{product ? product.planning?.status === 'running' ? '正在读图规划' : image?.generation.status === 'running' ? (image.generation.phase === 'fetching' ? '回传原图中' : image.generation.phase === 'finalizing' ? '清理元数据中' : '云端绘图中') : stageText[image?.generation.status ?? 'queued'] : '等待你的参考图'}</small></div>}{pending ? <span className={css.working}>{image?.generation.phase === 'fetching' ? '模型已出图，正在回传…' : image?.generation.phase === 'finalizing' ? '正在清理元数据…' : '云端绘图中…'}</span> : null}{image?.report ? <span className={css.quality} data-quality={image.report.status}>{oldQuality ? '旧资料检查' : image.report.status === 'PASS' ? '可用建议' : image.report.status === 'REVISE' ? '建议修改' : image.report.status === 'REJECT' ? '需重点复核' : '待确认'}</span> : null}</div>
-              <div className={css.designBody}><h4>{plan.name}</h4><span className={css.versionLabel}>{image?.parentImageId ? `修改版 · 版本 ${image.version ?? 2}` : '初始方案'}</span>{image?.files.length ? <span className={css.copyState} data-image-copy-state={copyState?.status}>{copyState?.status === 'completed' ? product?.imageCopies?.[image!.id]?.copy.fieldIssues?.length ? '部分文案待补齐' : '✓ 图文已就绪' : copyState?.status === 'failed' ? '文案未完成' : copyState?.status === 'unknown' ? '文案需核对' : copyState?.status === 'cancelled' ? '文案已停止' : copyState?.status === 'skipped' ? '可按需准备文案' : '图片已保存 · 文案准备中'}</span> : null}{image?.generation.error ? <p className={css.error}>{image.generation.error}</p> : null}<button type="button" className={selected ? css.selectedButton : ''} disabled={!image?.files.length || actionBusy || editor.dirty} onClick={() => { if (image) void action('select', { imageId: image.id }) }}>{selected ? '✓ 当前图片' : image?.parentImageId ? `选择修改版 ${index + 1} · 版本 ${image.version ?? 2}` : `选择方案 ${index + 1}`}</button>
+              <div className={css.designBody}><h4>{image?.slotLabel ? `${image.slotLabel} · ${plan.name}` : plan.name}</h4><span className={css.versionLabel}>{image?.parentImageId ? `修改版 · 版本 ${image.version ?? 2}` : '初始方案'}</span>{feltImageTag(product, image) ? <span className={css.feltMetaPill} data-felt-card-model-tag="">{feltImageTag(product, image)}</span> : null}{image?.files.length ? <span className={css.copyState} data-image-copy-state={copyState?.status}>{copyState?.status === 'completed' ? product?.imageCopies?.[image!.id]?.copy.fieldIssues?.length ? '部分文案待补齐' : '✓ 图文已就绪' : copyState?.status === 'failed' ? '文案未完成' : copyState?.status === 'unknown' ? '文案需核对' : copyState?.status === 'cancelled' ? '文案已停止' : copyState?.status === 'skipped' ? '可按需准备文案' : '图片已保存 · 文案准备中'}</span> : null}{image?.generation.error ? <p className={css.error}>{image.generation.error}</p> : null}<button type="button" className={selected ? css.selectedButton : ''} disabled={!image?.files.length || actionBusy || editor.dirty} onClick={() => { if (image) void action('select', { imageId: image.id }) }}>{selected ? '✓ 当前图片' : image?.parentImageId ? `选择修改版 ${index + 1} · 版本 ${image.version ?? 2}` : `选择方案 ${index + 1}`}</button>
               {image && ['failed', 'cancelled', 'unknown'].includes(image.generation.status) ? <button type="button" disabled={actionBusy} onClick={() => { void retryImage(image) }}>{image.generation.status === 'unknown' ? '确认后重新生成' : '重试这张图'}</button> : null}
               {image?.files[0] && product ? <div className={css.imageActions}><button type="button" onClick={() => openImage(image.id)}>查看大图</button><ImageDownloadLink href={asset(product, image.files[0])} download={previewEntries.find(entry => entry.id === `${image.id}:${image.files[0]}`)?.downloadName}>下载原图</ImageDownloadLink></div> : null}
               {plan.direction || image?.editInstruction ? <details className={css.report}><summary>{image?.parentImageId ? '查看修改说明' : '查看设计说明'}</summary><p>{image?.editInstruction || plan.direction}</p>{!image?.parentImageId && plan.changes.length ? <small>{plan.changes.join(' · ')}</small> : null}</details> : null}
@@ -701,18 +799,29 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
             <small>羊毛毡定制</small>
           </div>
           <div className={css.controls}>
-          <div className={css.taskResolutionRow} data-task-resolution-row="">
-            <label title={creativity === 'preserve' ? preservationTaskHint(task) : creationTasks.find(item => item.value === task)?.hint}>创作任务<select aria-label="创作任务" value={task} onChange={event => { setTask(event.target.value as CreationTask); if (!photoTouched.current) setPhotography(defaultPhotography(event.target.value)); requestKey.current = '' }}>{creationTasks.map(item => <option key={item.value} value={item.value}>{creativity === 'preserve' && item.value === 'redesign' ? '按原款呈现' : item.label}</option>)}</select></label>
-            <label>分辨率<select aria-label="输出分辨率" value={resolution} onChange={event => { setResolution(referenceResolution(event.target.value)); requestKey.current = '' }}>{referenceResolutions.map(value => <option key={value} value={value} disabled={only1K && value !== '1k'}>{value.toUpperCase()}</option>)}</select></label>
-          </div>
+          <label className={css.taskSingleField} title={creativity === 'preserve' ? preservationTaskHint(task) : creationTasks.find(item => item.value === task)?.hint}>创作任务<select aria-label="创作任务" value={task} onChange={event => { setTask(event.target.value as CreationTask); if (!photoTouched.current) setPhotography(defaultPhotography(event.target.value)); requestKey.current = '' }}>{creationTasks.map(item => <option key={item.value} value={item.value}>{creativity === 'preserve' && item.value === 'redesign' ? '按原款呈现' : item.label}</option>)}</select></label>
           {creativity === 'preserve' || only1K ? <small className={css.taskResolutionHint}>{creativity === 'preserve' ? preservationTaskHint(task) : ''}{only1K ? ' 当前型号仅支持 1K。' : ''}</small> : null}
           {resolutionIssue ? <small className={css.resolutionWarning} role="status">{resolutionIssue}</small> : null}
-          <div className={css.creativity}><strong>想改多少？</strong><div className={css.creativityOptions} role="radiogroup" aria-label="改动幅度">{creativityOptions.map(option => <button key={option.value} type="button" role="radio" title={option.detail} aria-checked={creativity === option.value} onClick={() => chooseCreativity(option.value)}>{option.label}{option.value === 'balanced' ? <span>推荐</span> : null}</button>)}</div></div>
+          <div className={css.creativity}><strong>想改多少？</strong><div className={css.creativityOptions} role="radiogroup" aria-label="改动幅度">{creativityOptions.map(option => <button key={option.value} type="button" role="radio" title={option.detail} aria-checked={creativity === option.value} onClick={() => chooseCreativity(option.value)}>{option.label}</button>)}</div></div>
           <label>补充想法（可不填）<input aria-label="补充想法（可不填）" value={notes} onChange={event => setNotes(event.target.value)} placeholder={creativity === 'preserve' ? '例如：主体转成针毡，保留现有造型与配件。' : '例如：更可爱一些、圣诞主题、减少复杂配饰'} /></label>
           <PhotographyControls value={photography} onChange={value => { photoTouched.current = true; setPhotography(value); requestKey.current = '' }} />
           </div>
           <div className={css.generateDock}>
-            {room === 'felt' ? compactModelDock(false) : null}
+            {room === 'felt' ? compactModelDock(true) : null}
+            <BatchModeBar
+              mode={feltBatchMode}
+              onModeChange={next => { setFeltBatchMode(next); requestKey.current = '' }}
+              suiteOptions={FELT_SUITE_SCENES}
+              suiteScenes={feltSuiteScenes}
+              onSuiteScenesChange={next => { setFeltSuiteScenes(next); requestKey.current = '' }}
+              channels={props.channels}
+              compareModelA={feltCompareA}
+              onCompareModelAChange={next => { setFeltCompareA(next); requestKey.current = '' }}
+              compareModel={feltCompareB}
+              onCompareModelChange={next => { setFeltCompareB(next); requestKey.current = '' }}
+              disabled={busy || modelSaving}
+            />
+            {feltBatchMode === 'standard' && (
             <div className={css.countControl}>
               <div className={css.countControlHead}>
                 <span>生成数量</span>
@@ -728,9 +837,20 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
               </div>
               <input aria-label="生成图片数量" type="range" min={1} max={4} step={1} value={count} onChange={event => { setCount(Number(event.target.value)); requestKey.current = '' }} />
             </div>
+            )}
             <div className={css.generateRow}>
               <button type="button" className={css.primary} disabled={busy || modelSaving || !references.length} onClick={() => { void create() }}>
-                {busy ? '正在提交…' : product ? `再生成 ${count} 张` : creativity === 'preserve' ? `生成 ${count} 张` : `生成 ${count} 个方案`}
+                {busy
+                  ? '正在提交…'
+                  : feltBatchMode === 'suite'
+                    ? `一键出 ${feltSuiteScenes.length} 场景套图`
+                    : feltBatchMode === 'ab-compare'
+                      ? '双模型 A/B 对比 · 2 张'
+                      : product
+                        ? `再生成 ${count} 张`
+                        : creativity === 'preserve'
+                          ? `生成 ${count} 张`
+                          : `生成 ${count} 个方案`}
               </button>
             </div>
           </div>
@@ -743,6 +863,8 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
       {(hoop.warning || resolutionIssue) && <p role="status">{hoop.warning || resolutionIssue}</p>}
       <HoopStudio
         {...hoop}
+        channels={props.channels}
+        currentModel={resolveRoomModelChoice('hoop', roomModels, hostModelChoice, props.channels).choice}
         modelDock={room === 'hoop' ? compactModelDock(true) : undefined}
         openRecord={openRecord.hoop}
         onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, hoop: recordId }))}
@@ -756,6 +878,8 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
       {(charm.warning || resolutionIssue) && <p role="status">{charm.warning || resolutionIssue}</p>}
       <CharmStudio
         {...charm}
+        channels={props.channels}
+        currentModel={resolveRoomModelChoice('charm', roomModels, hostModelChoice, props.channels).choice}
         modelDock={room === 'charm' ? compactModelDock(true) : undefined}
         openRecord={openRecord.charm}
         onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, charm: recordId }))}
@@ -765,6 +889,8 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
       {(leather.warning || resolutionIssue) && <p role="status">{leather.warning || resolutionIssue}</p>}
       <LeatherStudio
         {...leather}
+        channels={props.channels}
+        currentModel={resolveRoomModelChoice('leather', roomModels, hostModelChoice, props.channels).choice}
         modelDock={room === 'leather' ? compactModelDock(true) : undefined}
         openRecord={openRecord.leather}
         onSelectRecord={recordId => setSelectedAux(prev => ({ ...prev, leather: recordId }))}

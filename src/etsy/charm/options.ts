@@ -66,7 +66,29 @@ export const charmScenes = [
       'RESTRAINT: Gently arrange the chains so every charm and caged stone is fully visible and uncluttered. Keep the ceramic dish completely pure white and understated—ZERO random gibberish printed cards, ZERO messy props, ZERO brand logos or readable filler text.',
     ].join(' '),
   },
+  {
+    id: 'denim-pocket',
+    label: '牛仔腰袢挂拍',
+    badge: '穿搭爆款',
+    hint: '复古浅蓝牛仔 · 街头自然垂坠',
+    words: [
+      'CAMERA & SETTING (BENCHMARK ETSY DENIM BELT-LOOP KEYCHAIN SHOT): Close-up natural daylight editorial lifestyle photograph cropping cleanly around the front hip pocket and belt loop of classic unbranded light-wash vintage blue denim jeans.',
+      'MOUNTING: Clip the charm’s exact top clasp cleanly onto the denim belt loop so every metal chain, bow, star, bead and caged stone drapes naturally straight down against the textured light-blue cotton denim fabric with crisp natural daylight highlights. Strictly unbranded jeans with ZERO brand leather patches, ZERO text and ZERO body clutter.',
+    ].join(' '),
+  },
+  {
+    id: 'linen-sunlight',
+    label: '亚麻光影桌拍',
+    badge: '杂志氛围',
+    hint: '暖米亚麻 · 午后柔和树影光斑',
+    words: [
+      'CAMERA & SETTING (SUNLIT LINEN & STONE SHADOW-PLAY FLAT-LAY): Elevated editorial overhead-to-slight-angle product photograph of the single bag charm/keychain laid neatly on softly folded pale warm-oatmeal natural linen fabric over a pale matte travertine stone tabletop.',
+      'LIGHTING & SHADOW PLAY: Warm golden-afternoon natural window sunlight casts delicate soft diagonal botanical/window shadow patterns across the cloth and stone, making the polished silver/gold chains and translucent crystal stones catch crisp natural highlights. Zero props, zero cards, zero text.',
+    ].join(' '),
+  },
 ] as const
+
+export type CharmSceneId = typeof charmScenes[number]['id'] | 'custom'
 
 export const charmLightings = [
   {
@@ -86,7 +108,8 @@ export const charmLightings = [
 export const charmRatios = ['1:1', '4:5'] as const
 
 export interface CharmSettings {
-  scene: typeof charmScenes[number]['id']
+  scene: CharmSceneId
+  customScene?: string
   lighting: typeof charmLightings[number]['id']
   ratio: typeof charmRatios[number]
   notes: string
@@ -95,6 +118,7 @@ export interface CharmSettings {
 
 export const defaultCharmSettings: CharmSettings = {
   scene: 'bag-black',
+  customScene: '',
   lighting: 'bright-minimal',
   ratio: '1:1',
   notes: '',
@@ -112,7 +136,8 @@ export function normalizeCharmSettings(value?: unknown): CharmSettings {
   const raw = value && typeof value === 'object' ? value as Record<string, unknown> : {}
   const d = defaultCharmSettings
   return {
-    scene: optionOf(charmScenes, raw.scene, d.scene).id,
+    scene: raw.scene === 'custom' ? 'custom' : optionOf(charmScenes, raw.scene, 'bag-black').id,
+    customScene: cleanText(raw.customScene, 300),
     lighting: optionOf(charmLightings, raw.lighting, d.lighting).id,
     ratio: charmRatios.find(r => r === raw.ratio) ?? d.ratio,
     notes: cleanText(raw.notes, 400),
@@ -123,7 +148,9 @@ export function normalizeCharmSettings(value?: unknown): CharmSettings {
 export function charmMaterials(input: Partial<CharmSettings>) {
   const s = normalizeCharmSettings(input)
   return {
-    scene: optionOf(charmScenes, s.scene, defaultCharmSettings.scene),
+    scene: s.scene === 'custom'
+      ? { id: 'custom' as const, label: '自定义背景', badge: '自由填写', hint: '按自定义场景描述拍摄', words: `CAMERA & SETTING (USER-DEFINED PHOTOGRAPHY SCENE): Stage the exact handmade bag charm/keychain naturally in this user-described real-world environment: ${JSON.stringify(s.customScene || 'clean minimalist sunlit studio tabletop')}. Keep the entire charm hardware, clasp, chains, beads and stones 100% intact and clearly visible with coherent shadows, natural scale and zero brand logos or clutter.` }
+      : optionOf(charmScenes, s.scene, 'bag-black'),
     lighting: optionOf(charmLightings, s.lighting, defaultCharmSettings.lighting),
   }
 }
@@ -136,6 +163,7 @@ export function charmTitle(input: Partial<CharmSettings>): string {
 
 export function charmPrompt(input: Partial<CharmSettings>, hasDetailReference = false): string {
   const s = normalizeCharmSettings(input), m = charmMaterials(s)
+  if (s.scene === 'custom' && !s.customScene?.trim()) throw new Error('选择「自定义背景」后，请填写想拍摄的背景描述')
   return [
     `Create ONE crisp, clean, authentic Etsy e-commerce product photograph (aspect ratio ${s.ratio}) featuring the EXACT handmade bag charm / keychain shown in Image 1, styled in a simple, tasteful, uncluttered setting.`,
     'SUBJECT SOURCE & 100% HARDWARE FIDELITY (HIGHEST PRIORITY): Image 1 is the maker’s real assembled product photo. Recreate the EXACT SAME bag charm/keychain with 100% structural and material accuracy:',

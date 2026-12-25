@@ -346,11 +346,31 @@
   position: relative;
   display: block;
   width: 100%;
-  height: 44px;
+  height: 68px;
   border-radius: 7px;
   overflow: hidden;
+  background: #efeae0;
   border: 1px solid color-mix(in srgb, var(--c-ink) 8%, transparent);
 }
+.sceneImg { width: 100%; height: 100%; object-fit: cover; display: block }
+.studio .customSceneBtn {
+  width: 100%;
+  margin-top: 8px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px dashed color-mix(in srgb, var(--c-green) 42%, var(--c-line));
+  background: var(--c-subtle);
+  color: var(--c-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.studio .customSceneBtn[aria-pressed=true] {
+  border-style: solid;
+  border-color: var(--c-green);
+  background: var(--c-picked);
+  color: var(--c-green);
+}
+.customSceneInput { margin-top: 6px; font-size: 12px }
 .sceneTag {
   position: absolute;
   left: 5px;

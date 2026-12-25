@@ -83,6 +83,9 @@ export interface EtsyCopy {
 export interface ProductImage {
   metadata?: import('../metadata/generated.ts').GenerationMetadata
   id: string
+  slotLabel?: string
+  slotPrompt?: string
+  slotRequest?: GenerateRequest
   visualRules?: FeltApplication
   renderSettings?: Pick<GenerateRequest, 'model' | 'channelId' | 'upstream' | 'quality' | 'detail' | 'size'>
   viewRequest?: GenerateRequest
@@ -169,13 +172,28 @@ export interface EtsyProduct {
   copyStage: Stage
   copy?: EtsyCopy
   copyVersions: EtsyCopy[]
+  /** 绣绷 / 挂饰 / 皮革按需生成的轻量 Etsy 标题与 13 标签（按 image.id 存储）。 */
+  creativeCopies?: Record<string, EtsyCopy>
   calls: CallRecord[]
   options: { autoCheck: boolean; maxCalls: number; maxStageAttempts: number; timeoutMs: number; autoRevise: false }
   cancelled: boolean
   errors: string[]
 }
+export interface CreativeSlotSpec {
+  label: string
+  prompt: string
+  request: GenerateRequest
+}
+export interface FeltSlotSpec {
+  label: string
+  photography?: PhotographySettings
+  request?: GenerateRequest
+  sharedPlan?: boolean
+}
 export interface ProductStart {
   creative?: import('./creative.ts').CreativeJob
+  creativeSlots?: CreativeSlotSpec[]
+  feltSlots?: FeltSlotSpec[]
   reorderBatch?: import('./creative.ts').ReorderBatchSlotInput[]
   photography?: PhotographySettings
   requestKey: string

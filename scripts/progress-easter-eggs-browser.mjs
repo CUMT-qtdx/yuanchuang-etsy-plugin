@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 import { rolldown } from 'rolldown'
 import configs from '../tsdown.config.ts'
 import { fixture } from './etsy-fixture.mjs'
-import { makeRoutes, PLUGIN_VERSION } from '../.etsy-test/host.js'
+import { makeRoutes, PLUGIN_VERSION, validateCopy } from '../.etsy-test/host.js'
 import { mockDesignImage } from './mock-design-image.mjs'
 
 const { chromium } = createRequire(import.meta.url)(process.env.PLAYWRIGHT_MODULE || 'playwright')
@@ -142,6 +142,24 @@ const f = fixture(root, {
     await new Promise(r => setTimeout(r, 1500))
     return { images: [{ mime: 'image/png', b64: mockDesignImage(1).toString('base64') }] }
   },
+  copy: async (_config, copyFacts) => validateCopy({
+    titles: [
+      ['Custom Engraved Leather Luggage Tag Personalized Gift', '核心关键词'],
+      ['Personalized Leather Travel Tag with Monogram', '材质工艺'],
+      ['Monogrammed Leather Suitcase Tag Travel Gift', '礼赠场景'],
+      ['Handmade Leather Baggage Tag with Metal Buckle', '手工五金'],
+      ['Custom Logo Leather Luggage Tag for Travelers', '简洁直给'],
+    ].map(([title, strategy]) => ({ title, titleZh: `${strategy}：定制激光雕刻皮革行李牌`, strategy, explanationZh: `突出${strategy}`, keywords: ['leather luggage tag'] })),
+    description: 'Handmade leather luggage tag with crisp laser engraving and metal buckle.',
+    sellingPoints: ['Laser engraved custom design', 'Clean matte finish'],
+    tags: [
+      'leather luggage tag', 'custom travel tag', 'engraved bag tag', 'personalized gift',
+      'monogram tag', 'suitcase tag', 'travel accessory', 'groomsmen gift',
+      'handmade leather', 'laser engraved', 'wedding favor', 'honeymoon gift', 'baggage label',
+    ],
+    factsUsed: { name: copyFacts.name },
+    humanConfirmation: ['请核对实际发货周期'],
+  }, copyFacts),
 })
 const group = { id: 'mock', name: '本地验收', models: [{ alias: 'gpt-image-2.6', id: 'gpt-image-2.6' }, { alias: 'gemini-3', id: 'gemini-3' }] }
 let saved = { channelId: group.id, model: 'gpt-image-2.6' }
@@ -211,7 +229,7 @@ try {
   await page.locator('[data-easter-gravity]').waitFor({ state: 'detached' })
 
   // Part B: 在真实五工作台页面验收全部 5 项新体验修复 + Logo三击/标题五击触发
-  await page.goto(origin + '/?model=gpt-image-2.6')
+  await page.goto(origin + '/?model=gpt-image-2.6&models=gpt-image-2.6,gemini-3')
   await page.locator('[data-studio-tab="felt"]').waitFor()
   // 正式发布版（非 -etsy.N 本地测试版）绝不能显示左下角彩蛋调试入口或「本地测试」标签
   if (!/-etsy\.\d+$/.test(PLUGIN_VERSION)) {
@@ -232,6 +250,23 @@ try {
     await page.mouse.click(420, 260)
     await page.waitForFunction(() => document.querySelector('[data-studio-models]')?.open === false)
   }
+
+  // 1a) 验证分工作台独立记住默认模型：leather 选 gemini-3，reorder 选 gpt-image-2.6，互相不串台
+  const pickRoomModel = async (roomId, modelAlias) => {
+    await page.locator(`[data-studio-tab="${roomId}"]`).click()
+    await page.locator('[data-studio-models] summary').click()
+    await page.getByRole('button', { name: '生图／修图模型' }).click()
+    await page.getByRole('menuitemradio', { name: /本地验收/ }).click()
+    await page.getByRole('menuitemradio', { name: modelAlias, exact: true }).click()
+    await page.waitForFunction(m => (document.querySelector('[data-studio-models] summary')?.textContent || '').includes(m), modelAlias)
+    await page.keyboard.press('Escape')
+  }
+  await pickRoomModel('reorder', 'gpt-image-2.6')
+  await pickRoomModel('leather', 'gemini-3')
+  await page.locator('[data-studio-tab="reorder"]').click()
+  await page.waitForFunction(() => (document.querySelector('[data-studio-models] summary')?.textContent || '').includes('gpt-image-2.6'))
+  await page.locator('[data-studio-tab="leather"]').click()
+  await page.waitForFunction(() => (document.querySelector('[data-studio-models] summary')?.textContent || '').includes('gemini-3'))
 
   // 1b) 验收全工作区任意位置直接拖拽传图（不局限在右侧小上传框！）
   const dropImageOnStage = async (studioSel, fileName, buf) => {
@@ -302,21 +337,70 @@ try {
   assert.equal(heroCheck.ok, true, '羊毛毡主图预览不应超框裁切: ' + JSON.stringify(heroCheck))
   await page.screenshot({ path: join(outDir, '修复验收-羊毛毡主图完整显示.png') })
 
-  // 6) 皮革雕刻完整工作台验收：全区拖拽智能分入「素皮胚原图」与「雕刻图案/Logo」+ 真实激光雕刻进度条 + 成图展示
+  // 6) 皮革雕刻完整工作台验收：SVG结构示意 + 素胚小画像 + 16色SKU + 8场景实图 + 常用素材收藏 + 双模型A/B双选 + 4场景自选 + 按需英文文案
   await page.locator('[data-studio-tab="leather"]').click()
   await page.locator('[data-leather-studio]').waitFor()
+  await page.getByRole('img', { name: /皮革素胚结构示意/ }).waitFor()
+  assert.equal(await page.locator('[data-leather-studio] [aria-label="皮革拍摄场景"] img').count(), 8)
+  assert.equal(await page.locator('[data-leather-studio] [aria-label="素胚固定结构"] svg').count(), 6)
+  // 切换双模型对比，验证模型 A 和模型 B 两个选择器都可见
+  await page.locator('[data-leather-studio] [data-batch-mode-bar]').getByRole('button', { name: '双模型对比' }).click()
+  await page.locator('[data-leather-studio] [aria-label="双模型对比模型 A"]').waitFor()
+  await page.locator('[data-leather-studio] [aria-label="双模型对比模型 B"]').waitFor()
+  // 切到多色SKU 验证 16 种皮色可选
+  await page.locator('[data-leather-studio] [data-batch-mode-bar]').getByRole('button', { name: '多色SKU' }).click()
+  assert.equal(await page.locator('[data-leather-studio] [data-sku-color-picker] button').count(), 16)
+  await page.screenshot({ path: join(outDir, '新功能验收-皮革素胚结构示意.png') })
+  await page.locator('[data-leather-studio] [data-batch-mode-bar]').getByRole('button', { name: '常规 1~4张' }).click()
+  // 验收挂饰 / 绣绷 / 羊毛毡 8 场景实拍图卡片截图
+  await page.locator('[data-studio-tab="charm"]').click()
+  assert.equal(await page.locator('[data-charm-studio] [aria-label="挂饰拍摄场景"] img').count(), 8)
+  await page.locator('[data-charm-studio] [data-batch-mode-bar]').getByRole('button', { name: '双模型对比' }).click()
+  await page.screenshot({ path: join(outDir, '新功能验收-挂饰8景实图与双模型AB.png') })
+  await page.locator('[data-studio-tab="hoop"]').click()
+  assert.equal(await page.locator('[data-hoop-studio] [aria-label="绣绷拍摄背景"] img').count(), 8)
+  await page.locator('[data-hoop-studio] [data-batch-mode-bar]').getByRole('button', { name: '4场景套图' }).click()
+  await page.screenshot({ path: join(outDir, '新功能验收-绣绷8景实图与自选套图.png') })
+  await page.locator('[data-studio-tab="felt"]').click()
+  assert.equal(await page.locator('[aria-label="羊毛毡拍摄场景"] img').count(), 8)
+  assert.equal(await page.getByLabel('摄影背景', { exact: true }).count(), 0, '羊毛毡不应保留重复的摄影背景下拉框')
+  assert.equal(await page.getByRole('radio', { name: '适度改款', exact: true }).count(), 1, '适度改款按钮应去掉推荐二字')
+  assert.equal(await page.locator('[data-felt-model-tag]').count() >= 1, true, '羊毛毡主图应显示模型与耗时标签')
+  await page.screenshot({ path: join(outDir, '新功能验收-羊毛毡8景实图.png') })
+  await page.locator('[data-studio-tab="leather"]').click()
   await dropImageOnStage('[data-leather-studio]', '素皮胚原图.png', mockDesignImage(3))
+  await page.getByRole('button', { name: '移除素皮胚原图', exact: true }).waitFor()
+  // 收藏当前素皮胚为常用素材并验证一键填入
+  await page.locator('[data-studio-favorites="leather"]').getByRole('button', { name: /收藏素皮胚/ }).click()
+  await page.locator('[data-studio-favorites="leather"] input').fill('蒂芙尼款C')
+  await page.locator('[data-studio-favorites="leather"]').getByRole('button', { name: '保存', exact: true }).click()
+  await page.locator('[data-studio-favorites="leather"]').getByRole('button', { name: '蒂芙尼款C', exact: true }).waitFor()
+  // 移除再从常用素材一键回填，验证收藏夹完整闭环
+  await page.getByRole('button', { name: '移除素皮胚原图', exact: true }).click()
+  await page.locator('[data-studio-favorites="leather"]').getByRole('button', { name: '蒂芙尼款C', exact: true }).click()
   await page.getByRole('button', { name: '移除素皮胚原图', exact: true }).waitFor()
   await dropImageOnStage('[data-leather-studio]', '雕刻Logo.png', mockDesignImage(0))
   await page.getByRole('button', { name: '移除雕刻图案 / Logo', exact: true }).waitFor()
   await page.screenshot({ path: join(outDir, '实测-皮革雕刻全区拖图就绪.png') })
+  // 切换「4场景套图」并提交生成，验收进度条、成图模型/耗时标签与按需英文标题标签
+  await page.locator('[data-leather-studio] [data-batch-mode-bar]').getByRole('button', { name: '4场景套图' }).click()
   await page.locator('[data-leather-generate]').click()
   await page.locator('[data-progress-theme="leather"]').waitFor()
   await page.waitForTimeout(350)
   await page.screenshot({ path: join(outDir, '实测-皮革雕刻与五图标陈列台.png') })
   await f.workflow.idle()
   await page.locator('[aria-label="预览皮革成品大图"] img').waitFor()
+  await page.locator('[data-leather-studio] [data-slot-model-tag]').waitFor()
+  await page.locator('[data-leather-studio] [data-generate-listing]').click()
+  await page.locator('[data-leather-studio] [data-creative-listing]').getByText(/SEO 标签/).waitFor()
   await page.screenshot({ path: join(outDir, '实测-皮革雕刻成品与工作台.png') })
+  // 打开检查更新弹窗，验收「五工作台提示词规则包」自动展开与清晰状态反馈
+  await page.getByRole('button', { name: '插件更新' }).click()
+  await page.locator('[data-rule-packs-panel]').getByRole('button', { name: '检查规则更新' }).click()
+  await page.locator('[data-rule-packs-panel] [role="status"]').waitFor()
+  await page.locator('[data-rule-workroom="leather"]').waitFor()
+  await page.screenshot({ path: join(outDir, '新功能验收-五工作台规则包热更面板.png') })
+  await page.keyboard.press('Escape')
 
   // 7) 真实主界面测试 Logo 三击召唤小熊 & 标题五击重力失控 & 关闭彩蛋总开关立即清理
   const logo = page.locator('[data-studio-logo]')

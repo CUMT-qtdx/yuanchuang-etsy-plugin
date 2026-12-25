@@ -24,11 +24,17 @@ export const hoopBows = [
 ] as const
 
 export const hoopScenes = [
-  { id: 'wood', label: '暖木桌面', words: 'CAMERA & SETTING: Overhead top-down candid maker smartphone photo of the hoop lying flat on a rich, rustic natural dark-oak / walnut wooden tabletop with prominent organic grain lines and matte wood texture. Natural soft side-window daylight with a gentle close contact shadow beneath the rim; no studio backdrop or extra props.' },
-  { id: 'panel', label: '浅色墙板', words: 'CAMERA & SETTING: Straight-on candid maker smartphone photo of the hoop hanging flat against a clean whitewashed vertical shiplap / tongue-and-groove wooden wall with subtle real vertical board seams. Even soft natural daylight from a nearby window casting a delicate natural shadow under the rim; quiet, authentic nursery wall feel.' },
-  { id: 'linen', label: '柔白棉麻', words: 'CAMERA & SETTING: Overhead top-down candid maker smartphone photo of the hoop resting flat on naturally rumpled, softly creased washed off-white / pale-oatmeal linen fabric. Broad casual cloth folds outside the hoop contrast with the taut woven cloth inside; gentle natural window daylight with soft shadow.' },
-  { id: 'hand', label: '窗边手持', words: 'CAMERA & SETTING: Candid maker smartphone photo showing one natural adult hand holding the hoop upright by its upper-left or left outer edge (natural thumb and fingers gently touching the outer rim without covering the wool motif or bow). Photographed straight-on beside a bright window with soft natural daylight and a softly out-of-focus warm cream interior wall behind it. Show only the hand and wrist, never a face or torso.' },
+  { id: 'wood', label: '暖木桌面', hint: '胡桃木板 · 自然窗光', words: 'CAMERA & SETTING: Overhead top-down candid maker smartphone photo of the hoop lying flat on a rich, rustic natural dark-oak / walnut wooden tabletop with prominent organic grain lines and matte wood texture. Natural soft side-window daylight with a gentle close contact shadow beneath the rim; no studio backdrop or extra props.' },
+  { id: 'panel', label: '浅色墙板', hint: '白木墙板 · 垂直挂拍', words: 'CAMERA & SETTING: Straight-on candid maker smartphone photo of the hoop hanging flat against a clean whitewashed vertical shiplap / tongue-and-groove wooden wall with subtle real vertical board seams. Even soft natural daylight from a nearby window casting a delicate natural shadow under the rim; quiet, authentic nursery wall feel.' },
+  { id: 'linen', label: '柔白棉麻', hint: '微皱原色亚麻平铺', words: 'CAMERA & SETTING: Overhead top-down candid maker smartphone photo of the hoop resting flat on naturally rumpled, softly creased washed off-white / pale-oatmeal linen fabric. Broad casual cloth folds outside the hoop contrast with the taut woven cloth inside; gentle natural window daylight with soft shadow.' },
+  { id: 'hand', label: '窗边手持', hint: '轻拿木框 · 显真实尺寸', words: 'CAMERA & SETTING: Candid maker smartphone photo showing one natural adult hand holding the hoop upright by its upper-left or left outer edge (natural thumb and fingers gently touching the outer rim without covering the wool motif or bow). Photographed straight-on beside a bright window with soft natural daylight and a softly out-of-focus warm cream interior wall behind it. Show only the hand and wrist, never a face or torso.' },
+  { id: 'nursery-wall', label: '儿童房墙面', hint: '奶白墙面 · 婴儿床虚化', words: 'CAMERA & SETTING: Warm natural-light Etsy nursery decor photograph of the hoop hanging neatly from a tiny brass wall pin against a soft matte warm-cream nursery bedroom wall. In the lower background softly out of focus, subtly hint at the natural beechwood rail of a baby crib and a draped oatmeal knit blanket. Gentle bright window daylight with delicate rim shadow; quiet, heartwarming nursery room atmosphere.' },
+  { id: 'wood-easel', label: '桌面木支架', hint: '迷你木画架 · 窗台摆台', words: 'CAMERA & SETTING: Natural-light tabletop lifestyle photograph of the hoop standing upright on a tiny minimalist walnut wooden tabletop display easel resting on a bright sunlit oak desk or windowsill. Soft warm side-window light with softly blurred sheer curtains and subtle indoor greenery well behind it; authentic Etsy gift display look.' },
+  { id: 'craft-flatlay', label: '手作桌平铺', hint: '亚麻桌 · 绣剪与羊毛点缀', words: 'CAMERA & SETTING: Overhead top-down artisan flat-lay photograph of the hoop resting flat on warm pale oatmeal linen cloth. Place only ultra-restrained craft accents neatly in the outer corners (well clear of the hoop): a tiny vintage brass embroidery scissors and two small soft tufts of natural wool roving matching the palette. Soft natural diffused window daylight.' },
+  { id: 'gift-box', label: '牛皮礼盒拍', hint: '礼盒棉纸 · 送礼展示', words: 'CAMERA & SETTING: Clean overhead three-quarter Etsy gift-ready photograph of the hoop nestled neatly inside an open natural kraft-paper gift box lined with soft crinkled white tissue paper, resting on a warm light wooden table. Soft diffused natural window daylight with gentle shadow; zero logos, zero brand stickers or extra text.' },
 ] as const
+
+export type HoopSceneId = typeof hoopScenes[number]['id'] | 'custom'
 
 export const hoopShapes = [
   { id: 'round', label: '圆形', words: 'a true circular hoop, perfectly round with equal width and height in straight-on view' },
@@ -60,7 +66,8 @@ export interface HoopSettings {
   fabric: typeof hoopFabrics[number]['id']
   bow: typeof hoopBows[number]['id']
   style: typeof hoopStyles[number]['id']
-  scene: typeof hoopScenes[number]['id']
+  scene: HoopSceneId
+  customScene?: string
   crop: typeof hoopCrops[number]['id']
   accent: typeof hoopAccents[number]['id']
   ratio: typeof hoopRatios[number]
@@ -71,7 +78,7 @@ export interface HoopSettings {
 
 export const defaultHoopSettings: HoopSettings = {
   shape: 'oval', fabric: 'sage-plaid', bow: 'linen', style: 'cartoon',
-  scene: 'wood', crop: 'auto', accent: 'plain', ratio: '1:1', name: '', notes: '', count: 1,
+  scene: 'wood', customScene: '', crop: 'auto', accent: 'plain', ratio: '1:1', name: '', notes: '', count: 1,
 }
 
 const cleanText = (input: unknown, length: number): string => typeof input === 'string'
@@ -87,7 +94,8 @@ export function normalizeHoopSettings(value?: unknown): HoopSettings {
     fabric: optionOf(hoopFabrics, raw.fabric, defaults.fabric).id,
     bow: optionOf(hoopBows, raw.bow, defaults.bow).id,
     style: optionOf(hoopStyles, raw.style, defaults.style).id,
-    scene: optionOf(hoopScenes, raw.scene, defaults.scene).id,
+    scene: raw.scene === 'custom' ? 'custom' : optionOf(hoopScenes, raw.scene, 'wood').id,
+    customScene: cleanText(raw.customScene, 300),
     crop: optionOf(hoopCrops, raw.crop, defaults.crop).id,
     accent: optionOf(hoopAccents, raw.accent, defaults.accent).id,
     ratio: hoopRatios.find(ratio => ratio === raw.ratio) ?? defaults.ratio,
@@ -103,7 +111,9 @@ export function hoopMaterials(input: Partial<HoopSettings>) {
     fabric: optionOf(hoopFabrics, s.fabric, defaultHoopSettings.fabric),
     bow: optionOf(hoopBows, s.bow, defaultHoopSettings.bow),
     style: optionOf(hoopStyles, s.style, defaultHoopSettings.style),
-    scene: optionOf(hoopScenes, s.scene, defaultHoopSettings.scene),
+    scene: s.scene === 'custom'
+      ? { id: 'custom' as const, label: '自定义背景', hint: '按输入描述生成场景', words: `CAMERA & SETTING (USER-DEFINED PHOTOGRAPHY BACKGROUND): Photograph this single handmade embroidery hoop naturally placed or hung inside this user-requested real-world setting: ${JSON.stringify(s.customScene || 'warm natural sunlit handmade studio tabletop')}. Match natural daylight direction, soft contact shadows and realistic surface perspective; keep the hoop frame, cloth, bow and needle-felted wool artwork 100% faithful without adding unrelated clutter.` }
+      : optionOf(hoopScenes, s.scene, 'wood'),
     crop: optionOf(hoopCrops, s.crop, defaultHoopSettings.crop),
     accent: optionOf(hoopAccents, s.accent, defaultHoopSettings.accent),
   }
@@ -119,6 +129,7 @@ export function hoopTitle(input: Partial<HoopSettings>): string {
 export function hoopPrompt(input: Partial<HoopSettings>, hasCraftReference = false, hasSubject = true): string {
   const s = normalizeHoopSettings(input), m = hoopMaterials(s)
   if (!hasSubject && !s.notes) throw new Error('请上传主体图，或写下想做的图案')
+  if (s.scene === 'custom' && !s.customScene?.trim()) throw new Error('选择「自定义背景」后，请填写想拍摄的背景描述')
   const darkCloth = ['brown', 'green', 'brown-plaid'].includes(s.fabric)
   const hasBow = s.bow !== 'none'
   return [

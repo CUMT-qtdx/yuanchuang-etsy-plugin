@@ -4,12 +4,16 @@ const cleanNotes = (value: unknown): string => typeof value === 'string'
   ? Array.from(value.trim().replace(/[\u0000-\u001f\u007f]/g, ' ')).slice(0, 240).join('')
   : ''
 
+export const wantsNonSquareShape = (notes?: string): boolean => {
+  if (!notes?.trim()) return false
+  return /心形|爱心|圆形|圆圈|圆环|花环|扇形|折扇|银杏|云朵|月牙|新月|拱门|丝带|瀑布|星芒|蝴蝶结|花瓣|散铺|随便|随意|自由|随机|创意形状|其他形状|不限形状|\b(?:heart|circle|round|wreath|fan|ginkgo|cloud|crescent|moon|arch|ribbon|starburst|bowtie|scatter|random|creative|any shape|freeform)\b/i.test(notes)
+}
+
 /**
  * 贴纸排版选项归一化：
  * - 整齐平铺图默认走网格/错落平铺；
- * - 错综叠放/主图默认启用创意随机排版（`auto` 或具体创意版式），
- *   人物画风保持 100% 原样，但整体构图与版式设计变化更丰富新颖；
- * - 若填写补充要求且为 `auto`，严格以用户要求为最高排版指令；
+ * - 错综叠放/主图默认输出「标准方形满铺主图（square）」——人物画风保持 100% 原样，内部顺序与层次彻底打乱重排；
+ * - 只有当用户显式指定其他形状，或在补充要求中写明其他形状 / 「随便设计」时，才切换为创意异形轮廓；
  * - 1688 促销角标与水印清理由内置提示词静默常驻，无需界面开关。
  */
 export function reorderOptions(value?: unknown): ReorderOptions {
@@ -24,13 +28,13 @@ export function reorderOptions(value?: unknown): ReorderOptions {
   }
   if (raw.heroIndex !== undefined && (raw.count === undefined || raw.heroIndex >= raw.count || raw.source !== 'sheet')) throw new Error('请从原始内容图中选择主角')
   const source = raw.source ?? 'sheet'
-  const layout = raw.layout ?? (source === 'stack' ? 'auto' : 'grid')
-  if (source === 'stack' && !isCover(layout)) throw new Error('内容图需要未遮挡的贴纸素材，请先上传平铺图')
   const notes = cleanNotes(raw.notes)
+  const layout = raw.layout ?? (source === 'stack' ? (wantsNonSquareShape(notes) ? 'auto' : 'square') : 'grid')
+  if (source === 'stack' && !isCover(layout)) throw new Error('内容图需要未遮挡的贴纸素材，请先上传平铺图')
   return {
     source,
     layout,
-    hero: raw.hero ?? (source === 'stack' ? 'change' : 'change'),
+    hero: raw.hero ?? 'change',
     density: raw.density ?? 'normal',
     // 促销角标/水印清理由内置提示词静默常驻，避免额外界面开关干扰。
     removeBadges: true,
@@ -56,7 +60,7 @@ const creativeOutlines: Record<ConcreteCover, string> = {
   bowtie: 'SCULPTURAL BOW / BUTTERFLY-WING SILHOUETTE: Arrange the stickers into an eye-catching symmetrical butterfly-wing / ribbon-bow silhouette—two full, lush rounded left and right wings that cinch inward at the horizontal center waist, where one crisp prominent hero sticker sits cleanly as the centerpiece knot, leaving clean white V-notches above and below the center waist.',
   circle: 'BOLD SCULPTURAL ROUND MEDALLION: Transform the stickers into a lively, tightly crafted circular medallion cluster centered on pure white background with all four outer corners cleanly white and airy, dynamic varied tilt angles (±8° to ±20°) around the scalloped outer rim, and a freshly selected intact foreground hero sticker.',
   scatter: 'EDITORIAL AIRY SCATTER FLAT-LAY: Break up any dense block completely—spread the die-cut stickers gracefully across the pure white canvas in an airy, magazine-style flat-lay with lively varied angles (±10° to ±24°), organic small 2–3 sticker casual edge touches, generous white breathing space, and crystal-clear visibility of every character.',
-  square: 'FULL-BLEED SQUARE STICKER PILE: Arrange the stickers into a rich, tightly packed square block filling all four edges and corners evenly with natural die-cut scallop edges and a thin clean white outer margin (about 3%–5%) around the perimeter, with a completely rebuilt internal order and new focal hero.',
+  square: 'STANDARD FULL-BLEED SQUARE HERO COLLAGE (DEFAULT SQUARE SILHOUETTE): Arrange the overlapping die-cut stickers into a clean, rich, well-balanced SQUARE BLOCK filling all four sides and four corners evenly on pure white background with natural scalloped die-cut outer edges and a neat thin uniform white outer margin (about 3%–5%). Strictly maintain a tidy overall SQUARE outer silhouette (do NOT reshape into a heart, circle, arch, fan or crescent). Completely reshuffle every sticker’s internal quadrant, neighbors, tilt angles (±5° to ±18°), layering depth and focal hero so the square listing image looks freshly redesigned while keeping every character 100% faithful.',
 }
 
 const followOutline = [

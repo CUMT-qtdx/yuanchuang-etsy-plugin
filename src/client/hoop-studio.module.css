@@ -378,7 +378,73 @@
 .studio [data-scene=panel] { background: linear-gradient(125deg, #ffffff65, #533b2120), repeating-linear-gradient(90deg, #e6e4df 0 7%, #ccc9c2 7.3%, #f7f6f2 7.9%, #e6e4df 8.2% 15%) }
 .studio [data-scene=linen] { background: repeating-linear-gradient(82deg, #9782620a 0 1px, transparent 1px 3px), repeating-linear-gradient(5deg, #6a5e4a0a 0 1px, transparent 1px 3px), linear-gradient(125deg, #f1ece0, #d2cbba 16%, #fbf8f1 26%, #ede7da 49%, #dbd5ca 64%, #fdfbf3 82%, #d9d1c0) }
 .studio [data-scene=hand] { background: linear-gradient(114deg, #fff4e1ba 5%, transparent 28%), linear-gradient(65deg, #c5b7a6 8%, #d0bfaa 25%, #efdccc 84%, #fff4da) }
+.studio [data-scene=nursery-wall] { background: linear-gradient(180deg, #faf7f0 0%, #f1eadc 72%, #e6dbc8 100%) }
+.studio [data-scene=wood-easel] { background: linear-gradient(115deg, #fffdf8 0%, #f1f4ec 38%, #e4e8dc 76%, #d9cbb6 100%) }
+.studio [data-scene=craft-flatlay] {
+  background: repeating-linear-gradient(86deg, #9b876a0d 0 1px, transparent 1px 4px),
+    repeating-linear-gradient(4deg, #6e5f4b0c 0 1px, transparent 1px 4px),
+    linear-gradient(135deg, #efe9dc 0%, #dfd6c4 52%, #ece5d8 100%);
+}
+.studio [data-scene=gift-box] {
+  background: repeating-linear-gradient(2deg, #a774471c 0 2px, transparent 2px 14px),
+    linear-gradient(135deg, #e7c9a6 0%, #d4ae84 55%, #c59b6d 100%);
+}
+.studio [data-scene=custom] {
+  background: repeating-linear-gradient(135deg, #f6f2ea 0 10px, #efe9dd 10px 20px);
+}
 .studio .scene[data-scene=hand] { background: radial-gradient(ellipse 32% 104% at 28% 129%, #d5926f 38%, #f1c7ab 75%, transparent 79%), linear-gradient(125deg, #ae9986, #f9ead1) }
+
+/* 8 个绣绷实拍场景缩略图卡片 + 自定义背景 */
+.sceneGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px }
+.studio .sceneCard {
+  position: relative;
+  min-width: 0;
+  padding: 4px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  border-radius: 10px;
+  text-align: left;
+  overflow: hidden;
+  background: var(--h-paper);
+}
+.studio .sceneCard[aria-pressed=true] {
+  border-color: var(--h-green);
+  box-shadow: 0 0 0 1px var(--h-green) inset;
+  background: var(--h-picked);
+}
+.sceneThumb {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 62px;
+  border-radius: 7px;
+  overflow: hidden;
+  background: #efeae0;
+}
+.sceneThumb img { width: 100%; height: 100%; object-fit: cover; display: block }
+.sceneText { display: grid; gap: 1px; padding: 0 2px 1px }
+.sceneText strong { font-size: 11.5px; font-weight: 650; color: var(--h-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.sceneCard[aria-pressed=true] .sceneText strong { color: var(--h-green) }
+.sceneText small { font-size: 10px; color: var(--h-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.studio .customSceneBtn {
+  width: 100%;
+  margin-top: 7px;
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px dashed color-mix(in srgb, var(--h-green) 42%, var(--h-line));
+  background: var(--h-subtle);
+  color: var(--h-ink);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.studio .customSceneBtn[aria-pressed=true] {
+  border-style: solid;
+  border-color: var(--h-green);
+  background: var(--h-picked);
+  color: var(--h-green);
+}
+.customSceneInput { margin-top: 6px; font-size: 12px }
 
 /* 底部固定停靠栏：模型选择 + 数量步进/滑块 + 暖陶橙主按钮 */
 .generateDock {

@@ -7,7 +7,7 @@ import {
 test('绣绷选材与实物色卡的编号、蝴蝶结和拍摄背景一致', () => {
   assert.deepEqual(hoopFabrics.map(x => x.label), ['浅蓝','棕色','本色','深绿','粉格','棕格','鼠尾草格','芥黄格','粉条纹','蓝条纹','芥黄条纹','浅蓝条纹'])
   assert.deepEqual(hoopBows.map(x => x.code + x.label), ['A碎花欧根纱','B钩花蕾丝','C蕾丝网纱','D本色棉麻','无不带蝴蝶结'])
-  assert.deepEqual(hoopScenes.map(x => x.label), ['暖木桌面','浅色墙板','柔白棉麻','窗边手持'])
+  assert.deepEqual(hoopScenes.map(x => x.label), ['暖木桌面','浅色墙板','柔白棉麻','窗边手持','儿童房墙面','桌面木支架','手作桌平铺','牛皮礼盒拍'])
   assert.deepEqual(hoopShapes.map(x => x.label), ['圆形','椭圆形','八角形'])
   assert.deepEqual(hoopStyles.map(x => x.label), ['写实','卡通'])
 })
@@ -31,7 +31,7 @@ test('1440 种基础搭配均指定针毡浅浮雕羊毛画、顶部绑环蝴蝶
     assert.equal(hoopBows.filter(part => prompt.includes(part.words)).length, 1)
     assert.equal(hoopFabrics.filter(part => prompt.includes(part.words)).length, 1)
   }
-  assert.equal(count, 1440)
+  assert.equal(count, 2880)
 })
 
 test('主体照片、工艺样图和纯文字模式的图号与角色正确，工艺样图不能单独替代主体', () => {

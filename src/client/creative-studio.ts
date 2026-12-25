@@ -1,11 +1,12 @@
 import type { ReorderOptions } from '../etsy/reorder/layout.ts'
 import { useEffect, useRef, useState } from 'react'
-import type { GenerateRequest, GenerationStage } from '../protocol.ts'
+import type { ChannelConfig, GenerateRequest, GenerationStage } from '../protocol.ts'
 import type { CharmSettings } from '../etsy/charm/options.ts'
+import type { CreativeBatchMode } from '../etsy/creative.ts'
 import type { HoopSettings } from '../etsy/hoop/options.ts'
 import type { LeatherSettings } from '../etsy/leather/options.ts'
 import type { GenerationMetadata } from '../metadata/generated.ts'
-import { ETSY_API, type CreationGroup, type EtsyProduct, type StageStatus } from '../etsy/types.ts'
+import { ETSY_API, type CreationGroup, type EtsyCopy, type EtsyProduct, type StageStatus } from '../etsy/types.ts'
 import type { AuxiliaryWorkroomId, WorkroomId } from '../studios/registry.ts'
 import { clearLocalName, readLocalNames, withLocalName, writeLocalName } from './creation-names.ts'
 import { etsyCall, EtsyRouteError } from './etsy-api.ts'
@@ -13,9 +14,16 @@ import { downloadImages } from './metadata-download.ts'
 
 export type Workroom = WorkroomId
 type CreativeKind = AuxiliaryWorkroomId
-interface HoopInput { settings: HoopSettings; subject?: string; craft?: string; reviseInstruction?: string }
-interface CharmInput { settings: CharmSettings; subject: string; craft?: string; reviseInstruction?: string }
-interface LeatherInput { settings: LeatherSettings; subject?: string; craft?: string; reviseInstruction?: string }
+interface BatchExtra {
+  batchMode?: CreativeBatchMode
+  suiteScenes?: string[]
+  skuColors?: string[]
+  compareModelA?: { channelId: string; model: string }
+  compareModel?: { channelId: string; model: string }
+}
+interface HoopInput extends BatchExtra { settings: HoopSettings; subject?: string; craft?: string; reviseInstruction?: string }
+interface CharmInput extends BatchExtra { settings: CharmSettings; subject: string; craft?: string; reviseInstruction?: string }
+interface LeatherInput extends BatchExtra { settings: LeatherSettings; subject?: string; craft?: string; reviseInstruction?: string }
 export interface ReorderBatchPayloadItem {
   fileName: string
   engine: 'local-grid' | 'local-rows' | 'ai'
@@ -61,6 +69,20 @@ export interface ReorderBatchSlotRecord {
   startedAt?: number
   queuePosition?: number
   url?: string
+  model?: string
+  quality?: string
+  durationMs?: number
+  metadata?: GenerationMetadata
+  error?: string
+}
+export interface StudioImageSlot {
+  id: string
+  url?: string
+  label?: string
+  status: StageStatus
+  model?: string
+  quality?: string
+  durationMs?: number
   metadata?: GenerationMetadata
   error?: string
 }
@@ -72,11 +94,14 @@ export interface StudioRecord {
   settings?: HoopSettings
   charmSettings?: CharmSettings
   leatherSettings?: LeatherSettings
+  batchMode?: CreativeBatchMode
   reorderLayout?: ReorderOptions
   reorderBatch?: ReorderBatchSlotRecord[]
   subject?: string
   craft?: string
-  images: Array<{ url: string; metadata?: GenerationMetadata }>
+  images: Array<{ id: string; url: string; label?: string; model?: string; quality?: string; durationMs?: number; metadata?: GenerationMetadata }>
+  slots: StudioImageSlot[]
+  creativeCopies?: Record<string, EtsyCopy>
   pending: boolean
   queuedOnly?: boolean
   progress?: StudioProgressSnapshot
@@ -85,12 +110,16 @@ export interface StudioRecord {
 interface StudioProps<Input> {
   active: boolean
   busy: boolean
+  channels?: readonly ChannelConfig[]
+  currentModel?: { channelId: string; model: string }
   history: StudioRecord[]
   generate: (input: Input) => Promise<StudioRecord>
+  retrySlot?: (id: string, imageId: string) => Promise<StudioRecord>
+  generateListing?: (id: string, imageId?: string) => Promise<StudioRecord>
   download: (url: string, name: string) => Promise<void>
   downloadBatch?: (items: Array<{ url: string; name: string }>) => Promise<void>
   onSelectRecord?: (id: string) => void
-  /** 右侧创作设置底部嵌入的共享模型与分辨率选择区（羊毛毡 / 绣绷 / 挂饰统一使用）。 */
+  /** 右侧创作设置底部嵌入的共享模型与分辨率选择区（羊毛毡 / 绣绷 / 挂饰 / 皮革统一使用）。 */
   modelDock?: React.ReactNode
 }
 export type CreativeStudioProps = StudioProps<HoopInput> & { openRecord?: { id: string } }
@@ -118,7 +147,39 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
   const ref = (index: number): string | undefined => product.referenceFiles[index] ? studioAsset(product.id, product.referenceFiles[index]) : undefined
   const errors = product.images.flatMap(item => item.generation.error ? [item.generation.error] : [])
   const pending = product.images.some(item => ['queued', 'running'].includes(item.generation.status))
-  const images = product.images.flatMap(item => item.files.map(file => ({ url: studioAsset(product.id, file), metadata: item.metadata })))
+  const slots: StudioImageSlot[] = product.images.map(item => {
+    const file = item.files[0]
+    const started = item.generation.startedAt
+    const finished = item.generation.finishedAt
+    const durationMs = started && finished && finished >= started ? finished - started : undefined
+    return {
+      id: item.id,
+      url: file ? studioAsset(product.id, file) : undefined,
+      label: item.slotLabel,
+      status: item.generation.status,
+      model: item.renderSettings?.model ?? item.slotRequest?.model ?? product.request.model,
+      quality: item.renderSettings?.quality ?? item.slotRequest?.quality ?? product.request.quality,
+      durationMs,
+      metadata: item.metadata,
+      error: item.generation.error,
+    }
+  })
+  const images = product.images.flatMap(item => {
+    const started = item.generation.startedAt
+    const finished = item.generation.finishedAt
+    const durationMs = started && finished && finished >= started ? finished - started : undefined
+    const model = item.renderSettings?.model ?? item.slotRequest?.model ?? product.request.model
+    const quality = item.renderSettings?.quality ?? item.slotRequest?.quality ?? product.request.quality
+    return item.files.map(file => ({
+      id: item.id,
+      url: studioAsset(product.id, file),
+      label: item.slotLabel,
+      model,
+      quality,
+      durationMs,
+      metadata: item.metadata,
+    }))
+  })
   const total = Math.max(1, product.images.length)
   const done = product.images.filter(item => item.generation.status === 'completed' && item.files.length > 0).length
   const runningImages = product.images.filter(item => item.generation.status === 'running')
@@ -152,6 +213,9 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
     ? job.batch.map((slot, i) => {
       const img = product.images[i]
       const file = img?.files[0]
+      const started = img?.generation.startedAt
+      const finished = img?.generation.finishedAt
+      const durationMs = started && finished && finished >= started ? finished - started : undefined
       return {
         index: i,
         fileName: slot.fileName,
@@ -164,6 +228,9 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
         startedAt: img?.generation.startedAt,
         queuePosition: img?.generation.queuePosition,
         url: file ? studioAsset(product.id, file) : undefined,
+        model: slot.engine === 'ai' ? (img?.renderSettings?.model ?? img?.slotRequest?.model ?? product.request.model) : undefined,
+        quality: slot.engine === 'ai' ? (img?.renderSettings?.quality ?? img?.slotRequest?.quality ?? product.request.quality) : undefined,
+        durationMs: slot.engine === 'ai' ? durationMs : undefined,
         metadata: img?.metadata,
         error: img?.generation.error,
       }
@@ -175,6 +242,7 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
     settings: job?.kind === 'hoop' ? job.settings : undefined,
     charmSettings: job?.kind === 'charm' ? job.settings : undefined,
     leatherSettings: job?.kind === 'leather' ? job.settings : undefined,
+    batchMode: job && job.kind !== 'reorder' ? job.batchMode : undefined,
     reorderLayout: job?.kind === 'reorder' ? job.layout : undefined,
     reorderBatch,
     subject: job?.kind === 'reorder' || (job?.kind === 'leather' ? job.hasBase : job?.hasSubject) ? ref(0) : undefined,
@@ -185,7 +253,7 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
         : job?.kind === 'leather' && job.hasPattern
           ? ref(job.hasBase ? 1 : 0)
           : undefined,
-    images, pending, queuedOnly,
+    images, slots, creativeCopies: product.creativeCopies, pending, queuedOnly,
     progress: { phase, startedAt, done, total, model: product.request.model, queuePosition: minQueuePos, stages },
     error: [...new Set([...errors, ...product.errors])].join(' · ') || (product.cancelled ? '任务已停止' : undefined),
   }
@@ -316,6 +384,20 @@ export function useCreativeStudio<K extends CreativeKind>(
     }
   }
 
+  const retrySlot = async (id: string, imageId: string): Promise<StudioRecord> => {
+    const product = await etsyCall<EtsyProduct>('creative-retry-slot', { id, imageId })
+    const record = studioRecord(withLocalName(product))
+    accept(record)
+    return record
+  }
+
+  const generateListing = async (id: string, imageId?: string): Promise<StudioRecord> => {
+    const product = await etsyCall<EtsyProduct>('creative-listing', { id, ...(imageId ? { imageId } : {}) })
+    const record = studioRecord(withLocalName(product))
+    accept(record)
+    return record
+  }
+
   const change = async (action: 'cancel' | 'delete', id: string): Promise<void> => {
     if (!history.some(item => item.id === id)) return
     if (action === 'cancel') { accept(studioRecord(withLocalName(await etsyCall<EtsyProduct>('cancel', { id })))); return }
@@ -363,6 +445,6 @@ export function useCreativeStudio<K extends CreativeKind>(
     active, change, rename, groups, nameNotice, createGroup, renameGroup, deleteGroup, moveGroup,
     busy: blocked || submitting,
     runningCount: history.filter(item => item.pending).length,
-    history, download, downloadBatch, generate, regenerateSlot, warning,
+    history, download, downloadBatch, generate, retrySlot, generateListing, regenerateSlot, warning,
   }
 }

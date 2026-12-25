@@ -5,9 +5,9 @@ import {
   charmScenes, charmTitle, defaultCharmSettings, normalizeCharmSettings, STUDIO_MODULES,
 } from '../.etsy-test/host.js'
 
-test('挂饰工作台内置 6 种对标场景与 2 档光线，参数归一化严格兜底', () => {
+test('挂饰工作台内置 8 种对标场景与 2 档光线，参数归一化严格兜底', () => {
   assert.equal(CHARM_RULES_VERSION, 'charm_rules_v1')
-  assert.equal(charmScenes.length, 6)
+  assert.equal(charmScenes.length, 8)
   assert.equal(charmLightings.length, 2)
   assert.deepEqual(normalizeCharmSettings({ scene: 'unknown', lighting: 'bad', count: 99, notes: '  银色蝴蝶结\u0007  ' }), {
     ...defaultCharmSettings,

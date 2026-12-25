@@ -424,47 +424,85 @@
 .studio .feltHeroThumbs button { width: 52px; height: 52px; padding: 2px; flex-shrink: 0; border-radius: 10px; overflow: hidden; border: 1.5px solid #e7e1d6; background: #fff }
 .studio .feltHeroThumbs button[aria-pressed=true] { border-color: #1d4d3e; box-shadow: 0 0 0 2px rgba(29, 77, 62, 0.16) }
 .feltHeroThumbs img { width: 100%; height: 100%; object-fit: cover; border-radius: 7px; display: block }
+.feltHeroMeta { display: flex; align-items: center; justify-content: flex-end; gap: 7px; flex-wrap: wrap; padding-top: 2px }
+.feltHeroMeta small { font-size: 11px; color: #6c7770 }
+.feltMetaPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f2ece1;
+  color: #2f4b3f;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  align-self: flex-start;
+}
+.taskSingleField { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--yc-ink) }
+.taskSingleField select { width: 100% }
 
-/* 摄影快捷场景缩略图卡片 */
+/* 摄影快捷场景实拍缩略图卡片（与挂饰/绣绷/皮革四平台统一视觉） */
 .feltFrame .photographyControls { background: #faf7f2; border-color: #e7e1d6; border-radius: 12px; padding: 10px 11px }
-.photoSceneGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 8px 0 6px }
+.photoSceneGrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px; margin: 8px 0 7px }
 .studio .photoSceneCard {
   position: relative;
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  gap: 3px;
-  padding: 3px;
-  border-radius: 9px;
+  gap: 4px;
+  padding: 4px;
+  border-radius: 10px;
   border: 1px solid #e7e1d6;
   background: #fffdf9;
-  text-align: center;
+  text-align: left;
+  overflow: hidden;
 }
 .studio .photoSceneCard[aria-pressed=true] { border-color: #1d4d3e; background: #eaf3ee; box-shadow: 0 0 0 1px #1d4d3e inset }
-.photoSceneSwatch { position: relative; display: block; width: 100%; height: 32px; border-radius: 6px; overflow: hidden }
-.photoSceneSwatch[data-felt-scene=natural-tabletop] {
-  background: linear-gradient(125deg, #ffe7bf55, transparent 68%, #96522520),
-    repeating-linear-gradient(4deg, transparent 0 12px, #7c48131a 13px, transparent 15px 24px), #d7b189;
+.photoSceneSwatch { position: relative; display: block; width: 100%; height: 64px; border-radius: 7px; overflow: hidden; background: #efeae0 }
+.photoSceneImg { width: 100%; height: 100%; object-fit: cover; display: block }
+.photoSceneBadge {
+  position: absolute;
+  left: 5px;
+  bottom: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(24, 38, 32, 0.72);
+  color: #fff;
+  font-size: 9.5px;
+  font-weight: 600;
 }
-.photoSceneSwatch[data-felt-scene=white-studio] { background: radial-gradient(circle at 50% 42%, #ffffff 0 42%, #f1f0ec 100%) }
-.photoSceneSwatch[data-felt-scene=home-lifestyle] { background: linear-gradient(135deg, #f3e4cf 0%, #dfc9ae 52%, #c9b59d 100%) }
-.photoSceneSwatch[data-felt-scene=hanging-display] { background: linear-gradient(180deg, #dce6dc 0%, #c6d6c6 45%, #ebe6da 100%) }
-.photoSceneSwatch[data-felt-scene=flat-lay] { background: repeating-linear-gradient(90deg, #ede7dc 0 18px, #e3dbce 19px, #ede7dc 20px), #ebe5da }
-.photoSceneSwatch[data-felt-scene=preserve-original] { background: repeating-linear-gradient(135deg, #f3f1ec 0 7px, #e7e3da 7px 14px) }
 .photoSceneTick {
   position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 15px;
-  height: 15px;
+  top: 5px;
+  right: 5px;
+  width: 16px;
+  height: 16px;
   border-radius: 50%;
   background: #1d4d3e;
   color: #fff;
   display: grid;
   place-items: center;
+  border: 1px solid rgba(255, 255, 255, 0.8);
 }
-.photoSceneLabel { font-size: 11px; color: #2b3f36; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
-.photoSceneCard[aria-pressed=true] .photoSceneLabel { color: #1d4d3e; font-weight: 650 }
+.photoSceneText { display: grid; gap: 1px; padding: 0 2px 1px }
+.photoSceneLabel { font-size: 11.5px; font-weight: 650; color: #1f332c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.photoSceneText small { font-size: 10px; color: #6c7770; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.photoSceneCard[aria-pressed=true] .photoSceneLabel { color: #1d4d3e }
+.photoSceneModeRow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin-bottom: 8px }
+.studio .photoModeBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1px solid #dfd7c9;
+  background: #fffdf9;
+  color: #2f433a;
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.studio .photoModeBtn[aria-pressed=true] { border-color: #1d4d3e; background: #eaf3ee; color: #1d4d3e }
 
 /* 右侧底部停靠栏：模型选择 + 数量控制 + 暖陶橙主按钮 */
 .feltFrame .referenceBox { padding: 15px 16px }

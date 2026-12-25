@@ -179,6 +179,48 @@ export const leatherColors = [
     swatch: '#77A8D1',
     words: 'LEATHER COLOR: Clean soft powder sky-blue / dusty cornflower-blue leather with neat matching perimeter stitching.',
   },
+  {
+    id: 'natural_tan',
+    label: '植鞣杏色',
+    swatch: '#D8B289',
+    words: 'LEATHER COLOR: Natural pale biscuit / vegetable-tanned saddle-beige tan leather with warm subtle pores and matching pale tan stitching.',
+  },
+  {
+    id: 'cream_ivory',
+    label: '奶油米白',
+    swatch: '#EFE7DA',
+    words: 'LEATHER COLOR: Clean soft warm cream-ivory / off-white leather with delicate matte grain and matching ivory perimeter stitching.',
+  },
+  {
+    id: 'warm_taupe',
+    label: '暖沙奶茶',
+    swatch: '#A79382',
+    words: 'LEATHER COLOR: Elegant muted warm sand-taupe / milk-tea beige-brown leather with refined matte finish and tonal taupe stitching.',
+  },
+  {
+    id: 'dove_grey',
+    label: '鸽子雾灰',
+    swatch: '#9FA3A6',
+    words: 'LEATHER COLOR: Refined cool-neutral matte dove-grey / light slate-grey leather with clean matching grey perimeter stitching.',
+  },
+  {
+    id: 'dusty_rose',
+    label: '干枯玫瑰粉',
+    swatch: '#CFA0A4',
+    words: 'LEATHER COLOR: Soft muted dusty-rose / blush mauve-pink matte leather with neat tone-on-tone stitching.',
+  },
+  {
+    id: 'sage_green',
+    label: '鼠尾草绿',
+    swatch: '#8DA08E',
+    words: 'LEATHER COLOR: Calm muted eucalyptus / sage-green matte leather with refined subtle texture and matching sage perimeter stitching.',
+  },
+  {
+    id: 'terracotta',
+    label: '珊瑚砖橘',
+    swatch: '#C56445',
+    words: 'LEATHER COLOR: Rich warm terracotta / burnt-sienna rust-orange leather with matte artisan patina and matching warm stitching.',
+  },
 ] as const
 
 export const leatherScenes = [
@@ -232,7 +274,36 @@ export const leatherScenes = [
       'CAMERA & SETTING (CLEAN MINIMALIST STUDIO OVERHEAD): Ultra-clean, uncluttered overhead natural-daylight studio product photograph on a smooth matte warm-ivory / soft pale-stone surface with gentle diffused side light, soft realistic contact shadows and zero distracting props, maximizing clarity of the leather texture, stitching and recessed laser engraving.',
     ].join(' '),
   },
+  {
+    id: 'airport_coffee',
+    label: '旅途咖啡桌',
+    badge: '旅途氛围',
+    hint: '咖啡木桌 · 拿铁与暖窗虚化',
+    words: [
+      'CAMERA & SETTING (COZY TRAVEL CAFE TABLETOP LIFESTYLE SHOT): Warm natural-light three-quarter lifestyle product photograph on a smooth light-oak or pale stone cafe table, placing the engraved leather item(s) crisp in the foreground while a ceramic cup of warm latte and sunlit cafe window softly blur in the distant outer corner. Authentic travel-ready Etsy storytelling with ZERO readable random text on cups or papers.',
+    ].join(' '),
+  },
+  {
+    id: 'hand_hold',
+    label: '手持特写拍',
+    badge: '实拍比例',
+    hint: '自然手持展示 · 显厚度与尺寸',
+    words: [
+      'CAMERA & SETTING (NATURAL HAND-HELD SCALE CLOSE-UP): Crisp natural-daylight close-up product photograph showing one clean natural adult hand casually holding the leather passport holder (or pinching the top buckle strap of the luggage tag) so the entire front engraved face stays 100% unobstructed and razor-sharp. Softly out-of-focus sunlit travel window and warm leather carry-on luggage in the background. Show ONLY the hand and wrist, never a face.',
+    ].join(' '),
+  },
+  {
+    id: 'flat_map',
+    label: '复古地图平铺',
+    badge: '户外旅行',
+    hint: '旧米世界地图 · 古铜罗盘点缀',
+    words: [
+      'CAMERA & SETTING (VINTAGE TRAVEL MAP OVERHEAD FLAT-LAY): Authentic Etsy travel-theme overhead product photograph placing the engraved leather piece(s) cleanly centered over a softly weathered vintage cream-beige paper world map laid flat on a warm wooden desk, with only the subtle edge of an antique brushed-brass pocket compass framing one outer corner. Soft directional side daylight highlighting the leather pores and recessed engraving.',
+    ].join(' '),
+  },
 ] as const
+
+export type LeatherSceneId = typeof leatherScenes[number]['id'] | 'custom'
 
 export const leatherRatios = ['1:1', '4:5'] as const
 
@@ -243,7 +314,8 @@ export interface LeatherSettings {
   display: typeof leatherDisplays[number]['id']
   engraveTone: typeof leatherEngraveTones[number]['id']
   color: typeof leatherColors[number]['id']
-  scene: typeof leatherScenes[number]['id']
+  scene: LeatherSceneId
+  customScene?: string
   engravingText: string
   ratio: typeof leatherRatios[number]
   notes: string
@@ -258,6 +330,7 @@ export const defaultLeatherSettings: LeatherSettings = {
   engraveTone: 'auto',
   color: 'caramel',
   scene: 'rustic_wood',
+  customScene: '',
   engravingText: '',
   ratio: '1:1',
   notes: '',
@@ -281,7 +354,8 @@ export function normalizeLeatherSettings(value?: unknown): LeatherSettings {
     display: optionOf(leatherDisplays, raw.display, d.display).id,
     engraveTone: optionOf(leatherEngraveTones, raw.engraveTone, d.engraveTone).id,
     color: optionOf(leatherColors, raw.color, d.color).id,
-    scene: optionOf(leatherScenes, raw.scene, d.scene).id,
+    scene: raw.scene === 'custom' ? 'custom' : optionOf(leatherScenes, raw.scene, 'rustic_wood').id,
+    customScene: cleanText(raw.customScene, 300),
     engravingText: cleanText(raw.engravingText, 80),
     ratio: leatherRatios.find(r => r === raw.ratio) ?? d.ratio,
     notes: cleanText(raw.notes, 400),
@@ -298,7 +372,9 @@ export function leatherMaterials(input: Partial<LeatherSettings>) {
     display: optionOf(leatherDisplays, s.display, defaultLeatherSettings.display),
     engraveTone: optionOf(leatherEngraveTones, s.engraveTone, defaultLeatherSettings.engraveTone),
     color: optionOf(leatherColors, s.color, defaultLeatherSettings.color),
-    scene: optionOf(leatherScenes, s.scene, defaultLeatherSettings.scene),
+    scene: s.scene === 'custom'
+      ? { id: 'custom' as const, label: '自定义背景', badge: '自由填写', hint: '按自定义场景描述拍摄', words: `CAMERA & SETTING (USER-DEFINED PHOTOGRAPHY SCENE): Stage the custom laser-engraved leather item(s) cleanly in this user-specified real-world photography setting: ${JSON.stringify(s.customScene || 'warm natural sunlit artisan wooden studio desk')}. Match directional natural window light, realistic surface shadows and sharp focus across the leather grain and recessed engraving with zero watermarks or unrelated text.` }
+      : optionOf(leatherScenes, s.scene, 'rustic_wood'),
   }
 }
 
@@ -372,6 +448,7 @@ export function leatherPrompt(
   flags: { hasBase: boolean; hasPattern: boolean },
 ): string {
   const s = normalizeLeatherSettings(input), m = leatherMaterials(s)
+  if (s.scene === 'custom' && !s.customScene?.trim()) throw new Error('选择「自定义背景」后，请填写想拍摄的背景描述')
   const { hasBase, hasPattern } = flags
   const tonal = isTonalDebossMode(s, m)
   const markVerb = tonal ? 'tonal blind-deboss / lightly laser-etch (STRICTLY same-hue deeper tone, NEVER dark brown or black)' : 'laser-burn'

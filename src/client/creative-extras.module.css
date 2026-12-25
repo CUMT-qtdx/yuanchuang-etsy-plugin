@@ -1,0 +1,248 @@
+.favWrap {
+  display: grid;
+  gap: 6px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: #f9f6ef;
+  border: 1px dashed #ddd4c6;
+}
+.favHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.favTitle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #1d4d3e;
+}
+.favSaveBtns { display: flex; gap: 4px; flex-wrap: wrap }
+.favSaveBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px !important;
+  font-size: 11px !important;
+  border-radius: 999px !important;
+  background: #eaf3ee !important;
+  border-color: #c5dbcf !important;
+  color: #1d4d3e !important;
+}
+.favPrompt { display: flex; gap: 5px; align-items: center }
+.favPrompt input { flex: 1; padding: 4px 8px !important; font-size: 11.5px !important }
+.favPrompt button { padding: 4px 8px !important; font-size: 11px !important; flex: none }
+.favConfirm { background: #1d4d3e !important; color: #fff !important; border-color: #1d4d3e !important }
+.favList { display: flex; gap: 6px; flex-wrap: wrap }
+.favChip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.favApply {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 20px 3px 4px !important;
+  border-radius: 8px !important;
+  background: #fff !important;
+  font-size: 11px !important;
+  max-width: 128px;
+}
+.favApply img { width: 22px; height: 22px; border-radius: 5px; object-fit: cover; flex: none }
+.favApply span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.favDel {
+  position: absolute;
+  right: 3px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 15px !important;
+  height: 15px !important;
+  padding: 0 !important;
+  border: 0 !important;
+  border-radius: 50% !important;
+  background: transparent !important;
+  color: #7d8680 !important;
+}
+.favDel:hover { background: #fdecec !important; color: #b42318 !important }
+.favEmpty { font-size: 11px; color: #7a837c }
+
+.batchWrap { display: grid; gap: 7px }
+.batchTabs {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.batchTabs button {
+  flex: 1 1 auto;
+  padding: 5px 6px !important;
+  font-size: 11.5px !important;
+  font-weight: 600;
+  border-radius: 8px !important;
+  white-space: nowrap;
+}
+.batchTabs button[aria-pressed='true'] {
+  background: #1d4d3e !important;
+  border-color: #1d4d3e !important;
+  color: #fff !important;
+}
+.skuRow { display: grid; gap: 5px }
+.skuRow small { font-size: 11px; color: #6c7770 }
+.skuChips { display: flex; flex-wrap: wrap; gap: 4px; max-height: 92px; overflow-y: auto; scrollbar-width: thin; padding: 1px 0 }
+.skuChips button {
+  padding: 3px 7px !important;
+  font-size: 11px !important;
+  border-radius: 999px !important;
+  gap: 4px;
+}
+.skuChips button[aria-pressed='true'] {
+  border-color: #1d4d3e !important;
+  background: #eaf3ee !important;
+  color: #1d4d3e !important;
+  font-weight: 600;
+}
+.skuChips i { width: 9px; height: 9px; border-radius: 50%; display: inline-block; border: 1px solid rgba(0, 0, 0, 0.16) }
+
+.compareStack { display: grid; gap: 5px }
+.compareRow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #1d4d3e;
+}
+.compareRow span { flex: none; min-width: 42px }
+.compareRow select { flex: 1; min-width: 0; padding: 4px 7px !important; font-size: 11.5px !important }
+
+.slotFooter {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+.slotThumbs { display: flex; gap: 8px; flex-wrap: wrap }
+.slotThumbWrap { display: grid; justify-items: center; gap: 3px }
+.slotThumbBtn {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  padding: 0 !important;
+  border-radius: 9px !important;
+  overflow: hidden;
+  border: 2px solid #e7e1d6 !important;
+  background: #f6f2ea !important;
+}
+.slotThumbBtn[aria-pressed='true'] {
+  border-color: #1d4d3e !important;
+  box-shadow: 0 0 0 2px rgba(29, 77, 62, 0.2) !important;
+}
+.slotThumbBtn img { width: 100%; height: 100%; object-fit: cover; display: block }
+.slotFailMark { font-size: 11px; font-weight: 700; color: #b42318 }
+.slotWaitMark { font-size: 11px; color: #7a837c }
+.slotTag {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  font-style: normal;
+  font-size: 9.5px;
+  line-height: 1.3;
+  padding: 1px 3px;
+  color: #fff;
+  background: rgba(20, 32, 26, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.slotRetryMini {
+  padding: 2px 6px !important;
+  font-size: 10.5px !important;
+  border-radius: 999px !important;
+  background: #fef2f0 !important;
+  border-color: #efb8b0 !important;
+  color: #b42318 !important;
+}
+.slotMeta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.metaPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f2ece1;
+  color: #2f4b3f;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.listingCard {
+  border: 1px solid #e7e1d6;
+  border-radius: 16px;
+  background: #fffdf9;
+  padding: 13px 16px;
+  display: grid;
+  gap: 10px;
+  box-shadow: 0 4px 18px rgba(42, 34, 22, 0.04);
+}
+.listingHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.listingHead strong { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: #1f332c }
+.listingBtn {
+  padding: 5px 12px !important;
+  font-size: 12px !important;
+  font-weight: 600;
+  background: #eaf3ee !important;
+  border-color: #bcd6c8 !important;
+  color: #1d4d3e !important;
+}
+.listingErr { color: #b42318; font-size: 12px; margin: 0 }
+.listingBody { display: grid; gap: 10px }
+.listingTitles { display: grid; gap: 6px }
+.titleItem {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: #faf7f2;
+  border: 1px solid #ece5d8;
+}
+.titleItem > div { display: grid; gap: 2px; min-width: 0 }
+.titleItem strong { font-size: 12.5px; color: #1f332c; overflow-wrap: anywhere }
+.titleItem small { font-size: 11.5px; color: #6c7770 }
+.titleItem button { flex: none; padding: 3px 8px !important; font-size: 11px !important }
+.tagBlock { display: grid; gap: 6px }
+.tagHead { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600 }
+.tagHead button { padding: 3px 8px !important; font-size: 11px !important }
+.tagChips { display: flex; flex-wrap: wrap; gap: 5px }
+.tagChips span {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f3eee4;
+  border: 1px solid #e4dccd;
+  font-size: 11.5px;
+  color: #2b4439;
+}
+.descDetails { font-size: 12px; color: #47544d }
+.descDetails summary { cursor: pointer; font-weight: 600; color: #1d4d3e }
+.descDetails p { margin: 8px 0; white-space: pre-wrap; line-height: 1.6 }
+.spin { animation: ceSpin 0.9s linear infinite }
+@keyframes ceSpin { to { transform: rotate(360deg) } }

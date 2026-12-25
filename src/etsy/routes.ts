@@ -1,5 +1,6 @@
 import { creativeReorderSlot, creativeStart } from './creative.ts'
 import { isAuxiliaryWorkroom, isWorkroomId, STUDIO_MODULES } from '../studios/registry.ts'
+import { applyRemoteRulePack, listRulePackStatuses, resetRulePack, syncRemoteRulePacks } from '../studios/rule-packs.ts'
 import { creativityMode } from './design-strategy.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
@@ -9,7 +10,7 @@ import { ETSY_API, type ProductFacts, type ProductStart, type StudioModelControl
 import type { EtsyWorkflow } from './workflow.ts'
 import { exportProduct } from './export.ts'
 import { creationTask, viewAngles } from './creation-flow.ts'
-import { defaultPhotography, normalizePhotography } from './felt/photography-options.ts'
+import { defaultPhotography, normalizePhotography, photographyPresets } from './felt/photography-options.ts'
 import { normalizeMaterialPreset } from './felt/material-v1-0-2.ts'
 
 const send = (res: ServerResponse, value: unknown): void => {
@@ -80,6 +81,19 @@ export function makeEtsyRoutes(deps: {
     action('save-model-choices', async body => { if (!deps.modelControls) throw new Error('当前宿主未提供模型选择设置'); return deps.modelControls.save(body) }),
     action('list', async () => workflow.list('products')),
     action('creative-start', async body => workflow.start(creativeStart(body, deps.normalize))),
+    action('creative-retry-slot', async body => workflow.retryCreativeSlot(String(body.id ?? ''), String(body.imageId ?? ''))),
+    action('creative-listing', async body => workflow.generateCreativeListing(String(body.id ?? ''), typeof body.imageId === 'string' ? body.imageId : undefined)),
+    action('rule-packs-status', async () => listRulePackStatuses()),
+    action('rule-packs-check', async () => syncRemoteRulePacks()),
+    action('rule-packs-apply', async body => {
+      if (!isWorkroomId(body.workroom)) throw new Error('请选择有效工作台')
+      return applyRemoteRulePack(body.workroom, body.localPack ? { localPack: body.localPack } : undefined)
+    }),
+    action('rule-packs-reset', async body => {
+      if (!isWorkroomId(body.workroom)) throw new Error('请选择有效工作台')
+      resetRulePack(body.workroom)
+      return listRulePackStatuses()
+    }),
     action('creative-reorder-slot', async body => {
       const slot = creativeReorderSlot(body, deps.normalize)
       return workflow.regenerateReorderSlot(slot.id, slot.slotIndex, slot.layout, slot.generation)
@@ -97,7 +111,8 @@ export function makeEtsyRoutes(deps: {
     action('delete-group', async body => workflow.deleteGroup(String(body.groupId ?? ''), isWorkroomId(body.scope) ? body.scope : undefined)),
     action('move-group', async body => workflow.moveToGroup(String(body.id ?? ''), typeof body.groupId === 'string' ? body.groupId : '')),
     action('reference', async body => {
-      const count = Number(body.count ?? 4), copyTiming = body.copyTiming === 'selected' ? 'selected' : 'all'
+      let count = Number(body.count ?? 4)
+      const copyTiming = body.copyTiming === 'selected' ? 'selected' : 'all'
       if (!Number.isInteger(count) || count < 1 || count > 4) throw new Error('生成数量请选择 1 到 4 张')
       const minimum = 1 + count * (1 + (body.autoCheck === false ? 0 : 1) + (copyTiming === 'all' ? 1 : 0))
       if (Number(body.maxCalls ?? 24) < minimum) throw new Error(`当前设置至少需要 ${minimum} 次调用额度`)
@@ -116,16 +131,66 @@ export function makeEtsyRoutes(deps: {
         return { dataUrl, role: role as ReferenceInput['role'], note }
       })
       if (total > 20 * 1024 * 1024) throw new Error('参考图合计不能超过 20 MiB')
+      const rawBatchMode = typeof body.batchMode === 'string' ? body.batchMode : 'standard'
+      const feltBatchMode = rawBatchMode === 'suite' || rawBatchMode === 'ab-compare' ? rawBatchMode : 'standard'
+      const rawSuiteScenes = Array.isArray(body.suiteScenes)
+        ? [...new Set(body.suiteScenes.filter((s): s is string => typeof s === 'string' && s.trim().length > 0))].slice(0, 4)
+        : []
       const raw = body.generation && typeof body.generation === 'object' ? body.generation as Record<string, unknown> : {}
       const photo = normalizePhotography(body.photography ?? raw.photography, { ...defaultPhotography(creationTask(body.creationTask)), ...(typeof raw.size === 'string' && raw.size !== 'auto' ? { aspect_ratio: raw.size } : {}) })
       const parsed = parse({ ...raw, model: typeof raw.model === 'string' ? raw.model : '', prompt: 'reference planning pending', mode: 'edit', image: references[0].dataUrl, images: references.slice(1).map(reference => reference.dataUrl), n: 1, size: photo.aspect_ratio, quality: raw.quality ?? 'auto', detail: raw.detail ?? '' })
       if (!parsed) throw new Error('生图模型配置无效，请检查图片渠道')
       const normalized = deps.normalize(parsed)
       if (!normalized.ok) throw new Error(normalized.message)
+
+      let feltSlots: import('./types.ts').FeltSlotSpec[] | undefined
+      if (feltBatchMode === 'suite') {
+        const defaultFeltSuite = ['natural-tabletop', 'white-studio', 'home-lifestyle', 'seasonal-lifestyle']
+        const picked = (rawSuiteScenes.length ? rawSuiteScenes : defaultFeltSuite)
+          .map(val => photographyPresets.find(p => p.value === val && p.value !== 'custom' && p.value !== 'preserve-original'))
+          .filter((p): p is NonNullable<typeof p> => !!p)
+        if (picked.length < 2) throw new Error('场景套图请至少勾选 2 个拍摄场景（最多 4 个）')
+        count = picked.length
+        feltSlots = picked.map(preset => ({
+          label: preset.label,
+          photography: normalizePhotography({
+            ...photo,
+            photography_preset: preset.value,
+            preserve_background: false,
+            explicit_controls: [...new Set([...(photo.explicit_controls ?? []), 'background' as const])],
+          }, photo),
+        }))
+      } else if (feltBatchMode === 'ab-compare') {
+        const cmpA = body.compareModelA && typeof body.compareModelA === 'object' ? body.compareModelA as { channelId?: unknown; model?: unknown } : undefined
+        const cmpB = body.compareModel && typeof body.compareModel === 'object' ? body.compareModel as { channelId?: unknown; model?: unknown } : undefined
+        if (typeof cmpB?.model !== 'string' || !cmpB.model.trim()) throw new Error('双模型对比请先选择模型 B')
+        const parsedA = typeof cmpA?.model === 'string' && cmpA.model.trim()
+          ? parse({ ...raw, model: cmpA.model.trim(), channelId: typeof cmpA.channelId === 'string' ? cmpA.channelId : undefined, prompt: 'reference planning pending', mode: 'edit', image: references[0].dataUrl, images: references.slice(1).map(reference => reference.dataUrl), n: 1, size: photo.aspect_ratio, quality: raw.quality ?? 'auto', detail: raw.detail ?? '' })
+          : parsed
+        if (!parsedA) throw new Error('模型 A 配置无效')
+        const normA = deps.normalize(parsedA)
+        if (!normA.ok) throw new Error(`模型 A 不可用：${normA.message}`)
+        const parsedB = parse({ ...raw, model: cmpB.model.trim(), channelId: typeof cmpB.channelId === 'string' ? cmpB.channelId : undefined, prompt: 'reference planning pending', mode: 'edit', image: references[0].dataUrl, images: references.slice(1).map(reference => reference.dataUrl), n: 1, size: photo.aspect_ratio, quality: raw.quality ?? 'auto', detail: raw.detail ?? '' })
+        if (!parsedB) throw new Error('模型 B 配置无效')
+        const normB = deps.normalize(parsedB)
+        if (!normB.ok) throw new Error(`模型 B 不可用：${normB.message}`)
+        count = 2
+        feltSlots = [
+          { label: `模型A · ${normA.request.model}`, request: normA.request, sharedPlan: true },
+          { label: `模型B · ${normB.request.model}`, request: normB.request, sharedPlan: true },
+        ]
+      }
+
       const supplied = body.facts && typeof body.facts === 'object' ? body.facts as Record<string, unknown> : {}
       const facts = { ...supplied, type: supplied.type ?? 'unspecified', name: String(supplied.name || `参考图设计 ${Date.now()}`), requirements: typeof body.notes === 'string' ? body.notes.trim() : '' }
-      const input = parseProductStart({ ...body, facts, count }, normalized.request)
-      Object.assign(input, { references, photography: photo, creationTask: creationTask(body.creationTask), copyTiming, ...(typeof body.previousProjectId === 'string' ? { previousProjectId: body.previousProjectId } : {}) })
+      const effectiveMin = 1 + count * (1 + (body.autoCheck === false ? 0 : 1) + (copyTiming === 'all' ? 1 : 0))
+      const effectiveMaxCalls = Math.max(Number(body.maxCalls ?? 24), effectiveMin)
+      const input = parseProductStart({ ...body, facts, count, maxCalls: effectiveMaxCalls }, normalized.request)
+      Object.assign(input, {
+        references, photography: photo, creationTask: creationTask(body.creationTask), copyTiming,
+        ...(feltSlots ? { feltSlots } : {}),
+        ...(typeof body.previousProjectId === 'string' ? { previousProjectId: body.previousProjectId } : {}),
+      })
       const creativity = creativityMode(body.creativity)
       return workflow.start(input, undefined, { creativity })
     }),

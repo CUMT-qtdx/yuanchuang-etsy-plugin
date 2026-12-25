@@ -37,6 +37,9 @@ const fixture = `
       status: 'completed',
       phase: 'completed',
       url: slot.engine === 'ai' ? slot.subject : slot.localResult,
+      model: slot.engine === 'ai' ? 'gpt-image-2.6' : undefined,
+      quality: slot.engine === 'ai' ? '2k' : undefined,
+      durationMs: slot.engine === 'ai' ? 14000 : undefined,
       metadata: { status: slot.engine === 'ai' ? 'cleaned' : 'unchanged', reason: '已清理常规元数据', removedBlocks: 0, protectedBlocks: 0, format: 'png' },
     }))
     const record = {
@@ -151,7 +154,7 @@ test('贴纸批量工作台｜整批合为 1 条记录、原地换版式、整�
     assert.equal(await page.locator('[data-result-item]').count(), 3)
     assert.equal(await page.getByText('自动清除 1688').count(), 0)
     assert.equal(await page.getByRole('group', { name: 'AI 构图方式' }).count(), 0)
-    await page.getByText('AI 创意随机排版', { exact: true }).waitFor()
+    await page.getByText('AI 主图重排设置', { exact: true }).waitFor()
     await screenshot('批量贴纸-3张混合队列')
 
     // 点击批量运行：整批 3 张合并为 1 次提交、1 条左侧记录（含 2 张本机图 + 1 张 AI 图）
@@ -161,17 +164,17 @@ test('贴纸批量工作台｜整批合为 1 条记录、原地换版式、整�
     assert.equal(await page.evaluate(() => window.records.length), 1)
     assert.equal(await page.evaluate(() => window.generations[0].batch.length), 3)
     const firstLayout = await page.evaluate(() => window.generations[0].batch[2].layout.layout)
-    assert.notEqual(firstLayout, 'follow')
-    assert.notEqual(firstLayout, 'circle')
+    assert.equal(firstLayout, 'square', '贴纸主图未指定形状时必须默认输出方形主图')
     assert.equal(await page.evaluate(() => window.generations[0].batch[2].layout.removeBadges), true)
+    await page.locator('[data-result-item="3"] [data-reorder-model-tag]').waitFor()
     await screenshot('批量贴纸-全部3张完成')
 
-    // 点击「换个版式」：原地更新同组第 3 张（slotIndex=2），记录总数仍为 1 条！
+    // 点击「换个版式」：默认仍保方形原地重排，记录总数仍为 1 条；填写其他形状时自动切换异形！
     await page.locator('[data-result-item="3"]').getByRole('button', { name: '换个版式', exact: true }).click()
     await page.waitForFunction(() => window.slotRegenerations.length === 1)
     assert.equal(await page.evaluate(() => window.records.length), 1)
     assert.equal(await page.evaluate(() => window.slotRegenerations[0].slotIndex), 2)
-    assert.notEqual(await page.evaluate(() => window.slotRegenerations[0].layout.layout), firstLayout)
+    assert.equal(await page.evaluate(() => window.slotRegenerations[0].layout.layout), 'square')
     await page.getByLabel('贴纸排版补充要求', { exact: true }).fill('排成银杏叶扇形并换手轻捏')
     await page.locator('[data-result-item="3"]').getByRole('button', { name: '换个版式', exact: true }).click()
     await page.waitForFunction(() => window.slotRegenerations.length === 2)

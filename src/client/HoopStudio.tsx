@@ -1,8 +1,9 @@
 import { memo, useEffect, useRef, useState } from 'react'
 import {
   Check, ChevronLeft, ChevronRight, Copy, Download, Expand, ImagePlus, Layers, LoaderCircle,
-  Minus, Plus, RotateCcw, SlidersHorizontal, Sparkles, SwatchBook, Upload, Wand2, X,
+  Minus, PencilLine, Plus, RotateCcw, SlidersHorizontal, Sparkles, SwatchBook, Upload, Wand2, X,
 } from 'lucide-react'
+import type { CreativeBatchMode } from '../etsy/creative.ts'
 import {
   defaultHoopSettings, hoopAccents, hoopBows, hoopCrops, hoopFabrics, hoopMaterials, hoopScenes,
   hoopShapes, hoopStyles, normalizeHoopSettings, type HoopSettings,
@@ -10,9 +11,11 @@ import {
 import { BowSwatch, FabricSwatch, HoopPreview } from '../etsy/hoop/preview.tsx'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
 import { CreationImageViewer } from './CreationImageViewer.tsx'
+import { BatchModeBar, CreativeListingPanel, CreativeSlotStrip, StudioFavoriteBar } from './CreativeExtras.tsx'
 import { StudioProgressBar, stageToProgressPhase } from './StudioProgressBar.tsx'
 import type { CreativeStudioProps } from './creative-studio.ts'
 import { copyImageUrl } from './image-clipboard.ts'
+import { SCENE_THUMBS } from './scene-thumbs.ts'
 import css from './hoop-studio.module.css'
 
 type RecordItem = CreativeStudioProps['history'][number]
@@ -102,11 +105,56 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   const [beforeUrl, setBeforeUrl] = useState<string>(), [compareBefore, setCompareBefore] = useState(false)
   const [error, setError] = useState(''), [finished, setFinished] = useState<RecordItem>()
   const [roomDrag, setRoomDrag] = useState(false)
+  const [batchMode, setBatchMode] = useState<CreativeBatchMode>('standard')
+  const [suiteScenes, setSuiteScenes] = useState<string[]>(['wood', 'panel', 'linen', 'hand'])
+  const [compareModelA, setCompareModelA] = useState<{ channelId: string; model: string } | undefined>(() => {
+    if (props.currentModel?.model) return props.currentModel
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    return flat[0]
+  })
+  const [compareModel, setCompareModel] = useState<{ channelId: string; model: string } | undefined>(() => {
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    const a = props.currentModel?.model ? props.currentModel : flat[0]
+    return flat.find(item => !(item.channelId === a?.channelId && item.model === a?.model)) ?? flat[1] ?? flat[0]
+  })
+  const [retryingId, setRetryingId] = useState('')
+  const [listingBusy, setListingBusy] = useState(false)
+  const [listingError, setListingError] = useState('')
+  useEffect(() => {
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    if (!flat.length) return
+    const nextA = props.currentModel?.model && flat.some(item => item.channelId === props.currentModel!.channelId && item.model === props.currentModel!.model)
+      ? props.currentModel
+      : (compareModelA?.model ? compareModelA : flat[0])
+    if (nextA && (!compareModelA?.model || (props.currentModel?.model && (props.currentModel.model !== compareModelA.model || props.currentModel.channelId !== compareModelA.channelId)))) {
+      setCompareModelA(nextA)
+    }
+    if (!compareModel?.model || (nextA && compareModel.channelId === nextA.channelId && compareModel.model === nextA.model)) {
+      const alt = flat.find(item => !(item.channelId === nextA?.channelId && item.model === nextA?.model)) ?? flat[1] ?? flat[0]
+      if (alt) setCompareModel(alt)
+    }
+  }, [props.channels, props.currentModel?.channelId, props.currentModel?.model])
   const operation = useRef(0), touched = useRef(false), generating = useRef(false)
   const opened = useRef<{ id: string }>()
   const material = hoopMaterials(settings), latest = props.history[0]
   const record = selected === newDesign ? undefined : props.history.find(item => item.id === selected) ?? (finished?.id === selected ? finished : latest)
-  const pic = record?.images[index] ?? record?.images[0]
+  const allSlots = record?.slots?.length
+    ? record.slots
+    : (record?.images ?? []).map((img, i) => ({
+        id: img.id ?? `${record?.id ?? 'hoop'}-${i}`,
+        index: i,
+        status: 'completed' as const,
+        url: img.url,
+        label: img.label,
+        model: img.model,
+        quality: img.quality,
+        durationMs: img.durationMs,
+        metadata: img.metadata,
+      }))
+  const selectedSlot = allSlots[index] ?? allSlots[0]
+  const pic = selectedSlot?.url
+    ? { id: selectedSlot.id, url: selectedSlot.url, label: selectedSlot.label, model: selectedSlot.model, quality: selectedSlot.quality, durationMs: selectedSlot.durationMs, metadata: selectedSlot.metadata }
+    : (record?.images[index] ?? record?.images[0])
   const displayedUrl = compareBefore && beforeUrl ? beforeUrl : pic?.url
   const [dimensions, setDimensions] = useState<{ url: string; width: number; height: number }>()
   const actual = dimensions && displayedUrl === dimensions.url ? dimensions : undefined
@@ -115,16 +163,21 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   const activePending = record?.pending ? record : undefined
   const pending = !!activePending || submitting || revising
   const livePhase = activePending?.progress ? stageToProgressPhase(activePending.progress.phase) : 'submitted'
-  const liveTotal = activePending?.progress?.total ?? (revising ? 1 : settings.count)
+  const liveTotal = activePending?.progress?.total ?? (revising ? 1 : batchMode === 'suite' ? suiteScenes.length : batchMode === 'ab-compare' ? 2 : settings.count)
   const liveDone = activePending?.progress?.done ?? 0
   const liveQueuePos = activePending?.progress?.queuePosition
   const busy = props.busy || submitting || revising || reading
   const canSubmit = !!(refs.subject || settings.notes.trim()) && !busy && !pending
   const canRevise = !!pic && !!reviseText.trim() && !busy && !pending
   const usingSample = showSample || !pic || !record
+  const cleanPart = (s: string): string => s.replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 14)
   const previews = record?.images.map((image, i) => ({
-    id: record.id + '_' + i, src: image.url, title: record.title + ' · ' + (i + 1), downloadName: `绣绷-${record.id}-${i + 1}`,
+    id: record.id + '_' + i,
+    src: image.url,
+    title: [record.title, image.label || `第 ${i + 1} 张`].filter(Boolean).join(' · '),
+    downloadName: ['绣绷', cleanPart(material.shape.label), cleanPart(material.fabric.label), cleanPart(image.label || material.scene.label), String(i + 1)].filter(Boolean).join('-'),
   })) ?? []
+  const activeCopy = pic && record?.creativeCopies ? record.creativeCopies[pic.id] : undefined
 
   function reuse(item: RecordItem): void {
     operation.current++; touched.current = true; setReading(false)
@@ -193,7 +246,15 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
     setBeforeUrl(undefined); setCompareBefore(false)
     try {
       const [subject, craft] = await Promise.all([draftPhoto(refs.subject), draftPhoto(refs.craft)])
-      const result = await props.generate({ settings: normalizeHoopSettings({ ...settings, ratio: '1:1' }), subject, craft })
+      const result = await props.generate({
+        settings: normalizeHoopSettings({ ...settings, ratio: '1:1' }),
+        batchMode,
+        ...(batchMode === 'suite' ? { suiteScenes } : {}),
+        ...(batchMode === 'ab-compare' && compareModelA ? { compareModelA } : {}),
+        ...(batchMode === 'ab-compare' && compareModel ? { compareModel } : {}),
+        subject,
+        craft,
+      })
       setFinished(result); setSelected(result.id); setShowSample(false)
     } catch (caught) {
       setError(failure(caught))
@@ -258,7 +319,22 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
     setLightbox(false); setSelected(newDesign); setFinished(undefined)
     setSettings(defaultHoopSettings); setRefs({}); setError(''); setShowSample(true); setIndex(0)
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
+    setBatchMode('standard'); setListingError('')
     props.onSelectRecord?.('')
+  }
+  const handleRetrySlot = async (imageId: string): Promise<void> => {
+    if (!record || !props.retrySlot || retryingId) return
+    setRetryingId(imageId); setError('')
+    try { setFinished(await props.retrySlot(record.id, imageId)) }
+    catch (caught) { setError(failure(caught)) }
+    finally { setRetryingId('') }
+  }
+  const handleGenerateListing = async (): Promise<void> => {
+    if (!record || !pic || !props.generateListing || listingBusy) return
+    setListingBusy(true); setListingError('')
+    try { setFinished(await props.generateListing(record.id, pic.id)) }
+    catch (caught) { setListingError(failure(caught)) }
+    finally { setListingBusy(false) }
   }
   const selectHistory = (id: string): void => {
     const item = props.history.find(entry => entry.id === id)
@@ -416,7 +492,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
             </>
           )}
 
-          {usingSample || !record || !pic ? (
+          {usingSample || !record || allSlots.length === 0 ? (
             <div className={css.pills}>
               <span>{material.shape.label}</span>
               <span>{fabricNum}号 {material.fabric.label}</span>
@@ -425,22 +501,32 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
               <span>{material.style.label}</span>
             </div>
           ) : (
-            <div className={css.resultFooter}>
-              <div className={css.thumbs}>
-                {record.images.map((image, i) => (
-                  <button key={image.url} type="button" aria-label={`查看第 ${i + 1} 张绣绷`} aria-pressed={i === index && !compareBefore}
-                    onClick={() => { setCompareBefore(false); setIndex(i) }}>
-                    <img src={image.url} alt="" />
-                  </button>
-                ))}
-              </div>
-              <div className={css.metaLine}>
-                <small title={metadataHint(pic.metadata)}>{metadataLabel(pic.metadata)}</small>
-                {actual && <small data-actual-size="">实际尺寸 {actual.width} × {actual.height}</small>}
-              </div>
-            </div>
+            <CreativeSlotStrip
+              slots={allSlots}
+              selectedSlotIndex={Math.min(index, Math.max(0, allSlots.length - 1))}
+              itemNoun="绣绷"
+              onSelect={i => { setCompareBefore(false); setIndex(i) }}
+              onRetrySlot={props.retrySlot ? id => { void handleRetrySlot(id) } : undefined}
+              retryingId={retryingId}
+              metaExtra={
+                <>
+                  {pic ? <small title={metadataHint(pic.metadata)}>{metadataLabel(pic.metadata)}</small> : null}
+                  {actual ? <small data-actual-size="">实际尺寸 {actual.width} × {actual.height}</small> : null}
+                </>
+              }
+            />
           )}
         </div>
+
+        {pic && record && props.generateListing && (
+          <CreativeListingPanel
+            copy={activeCopy}
+            loading={listingBusy}
+            error={listingError}
+            disabled={busy || pending}
+            onGenerate={() => { void handleGenerateListing() }}
+          />
+        )}
 
         {pic && (
           <section className={css.reviseCard} aria-label="继续修改当前成品">
@@ -496,6 +582,15 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
               ))}
             </div>
             {reading ? <small className={css.note}>正在读取图片…</small> : null}
+            <StudioFavoriteBar
+              scope="hoop"
+              disabled={busy}
+              slots={[
+                { key: 'subject', label: '主体图', src: refs.subject },
+                { key: 'craft', label: '工艺样图', src: refs.craft },
+              ]}
+              onApply={(slotKey, dataUrl) => { touched.current = true; setRefs(prev => ({ ...prev, [slotKey]: dataUrl })); setShowSample(true) }}
+            />
             <textarea aria-label="绣绷图案描述" maxLength={400} rows={2} value={settings.notes} disabled={submitting || revising}
               placeholder="例如：一只侧身浅黄小鸭，小黑点眼，橙色小脚；或补充宠物姿势与毛色细节"
               onChange={event => change({ notes: event.target.value })} />
@@ -535,16 +630,41 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
                 </button>
               ))}
             </div>
-            <div className={css.label}><strong>拍摄背景</strong></div>
-            <div className={css.tiles} role="group" aria-label="绣绷拍摄背景">
+            <div className={css.label}><strong>拍摄背景</strong><span>{material.scene.label}</span></div>
+            <div className={css.sceneGrid} role="group" aria-label="绣绷拍摄背景">
               {hoopScenes.map(scene => (
-                <button type="button" key={scene.id} className={css.tile} aria-pressed={settings.scene === scene.id} onClick={() => change({ scene: scene.id })}>
-                  <span className={css.scene} data-scene={scene.id} />
-                  <span className={css.tileName}>{scene.label}</span>
+                <button type="button" key={scene.id} className={css.sceneCard} aria-label={scene.label} aria-pressed={settings.scene === scene.id} onClick={() => change({ scene: scene.id })}>
+                  <span className={css.sceneThumb}>
+                    <img src={SCENE_THUMBS.hoop[scene.id]} alt="" />
+                  </span>
+                  <span className={css.sceneText}>
+                    <strong>{scene.label}</strong>
+                    <small>{scene.hint}</small>
+                  </span>
                   {settings.scene === scene.id && <i className={css.tick}><Check size={10} strokeWidth={3} /></i>}
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              className={css.customSceneBtn}
+              aria-pressed={settings.scene === 'custom'}
+              onClick={() => change({ scene: 'custom' }, false)}
+            >
+              <PencilLine size={12} />自定义背景（自由填写拍摄环境）
+            </button>
+            {settings.scene === 'custom' && (
+              <textarea
+                className={css.customSceneInput}
+                aria-label="绣绷自定义背景"
+                maxLength={300}
+                rows={2}
+                value={settings.customScene ?? ''}
+                disabled={submitting || revising}
+                placeholder="例如：挂在法式奶油色碎花壁纸儿童房墙上，柔和午后斜阳"
+                onChange={event => change({ customScene: event.target.value }, false)}
+              />
+            )}
           </div>
 
           <div className={css.section}>
@@ -570,6 +690,20 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
         <div className={css.generateDock}>
           {error || (record?.error && !showSample) ? <div className={css.alert} role="alert">{error || record?.error}</div> : null}
           {props.modelDock ? <div className={css.modelSlot}>{props.modelDock}</div> : null}
+          <BatchModeBar
+            mode={batchMode}
+            onModeChange={setBatchMode}
+            suiteOptions={hoopScenes}
+            suiteScenes={suiteScenes}
+            onSuiteScenesChange={setSuiteScenes}
+            channels={props.channels}
+            compareModelA={compareModelA}
+            onCompareModelAChange={setCompareModelA}
+            compareModel={compareModel}
+            onCompareModelChange={setCompareModel}
+            disabled={submitting || revising}
+          />
+          {batchMode === 'standard' && (
           <div className={css.countBlock}>
             <div className={css.countHeader}>
               <span>生成数量</span>
@@ -596,10 +730,15 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
               onChange={event => change({ count: Number(event.target.value) }, false)}
             />
           </div>
+          )}
           <button type="button" className={css.primary} data-hoop-generate="" onClick={() => { void submit() }} disabled={!canSubmit}>
             {pending
               ? <><LoaderCircle size={17} className={css.spin} />{revising ? '正在修改绣绷…' : '正在生成绣绷…'}</>
-              : <><Sparkles size={17} />生成绣绷 · {settings.count} 张</>}
+              : batchMode === 'suite'
+                ? <><Sparkles size={17} />一键出 {suiteScenes.length} 场景套图</>
+                : batchMode === 'ab-compare'
+                  ? <><Sparkles size={17} />双模型 A/B 对比 · 2 张</>
+                  : <><Sparkles size={17} />生成绣绷 · {settings.count} 张</>}
           </button>
         </div>
       </aside>

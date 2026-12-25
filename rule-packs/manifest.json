@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "updatedAt": "2026-12-25T00:00:00Z",
+  "packs": {
+    "felt": {
+      "schema": 1,
+      "workroom": "felt",
+      "ruleVersion": "needle_felt_v2_0",
+      "updatedAt": "2026-12-25T00:00:00Z",
+      "summary": "羊毛毡内置基准规则（材质锁定 + 真实自然光场景）"
+    },
+    "hoop": {
+      "schema": 1,
+      "workroom": "hoop",
+      "ruleVersion": "hoop_rules_v2",
+      "updatedAt": "2026-12-25T00:00:00Z",
+      "summary": "绣绷内置基准规则（12底布 + 5蝴蝶结压低护环 + 4场景）"
+    },
+    "reorder": {
+      "schema": 1,
+      "workroom": "reorder",
+      "ruleVersion": "reorder_batch_v3",
+      "updatedAt": "2026-12-25T00:00:00Z",
+      "summary": "贴纸排版内置基准规则（本机无损切块 + AI 10种创意异形重排）"
+    },
+    "charm": {
+      "schema": 1,
+      "workroom": "charm",
+      "ruleVersion": "charm_rules_v1",
+      "updatedAt": "2026-12-25T00:00:00Z",
+      "summary": "挂饰内置基准规则（100%零件锁定 + 6种极简对标场景）"
+    },
+    "leather": {
+      "schema": 1,
+      "workroom": "leather",
+      "ruleVersion": "leather_rules_v1",
+      "updatedAt": "2026-12-25T00:00:00Z",
+      "summary": "皮革雕刻内置基准规则（十字纹同色微凹 + 礼盒自动扶正 + 疯马皮纯激光去烫金）"
+    }
+  }
+}

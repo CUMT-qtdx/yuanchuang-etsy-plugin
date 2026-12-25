@@ -273,3 +273,15 @@
   .studio .spin {animation: none}
   .studio button, .studio select {transition: none}
 }
+.metaGroup { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0 }
+.modelPill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #f2ece1;
+  color: #2f4b3f;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}

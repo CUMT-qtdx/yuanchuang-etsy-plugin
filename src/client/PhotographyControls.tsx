@@ -1,16 +1,24 @@
-import { Check } from 'lucide-react'
+import { Check, PencilLine, Undo2 } from 'lucide-react'
 import { aspectRatios, photographyPresets, type PhotographySettings } from '../etsy/felt/photography-options.ts'
 import { occupancyPresets } from '../etsy/felt/composition-v1.ts'
 import { compositionTarget } from '../etsy/felt/photography-contract.ts'
+import { SCENE_THUMBS } from './scene-thumbs.ts'
 import css from './reference-studio.module.css'
 
-const quickScenes: ReadonlyArray<{ value: PhotographySettings['photography_preset']; label: string }> = [
-  { value: 'natural-tabletop', label: '木质桌面' },
-  { value: 'white-studio', label: '纯白影棚' },
-  { value: 'home-lifestyle', label: '温暖家居' },
-  { value: 'hanging-display', label: '悬挂展示' },
-  { value: 'flat-lay', label: '俯拍平铺' },
-  { value: 'preserve-original', label: '保留原背景' },
+const quickScenes: ReadonlyArray<{
+  value: keyof typeof SCENE_THUMBS.felt
+  label: string
+  hint: string
+  badge?: string
+}> = [
+  { value: 'natural-tabletop', label: '木质桌面', hint: '温润原木 · 柔和窗光', badge: '主力常用' },
+  { value: 'white-studio', label: '纯白影棚', hint: '干净无杂 · 突出毛毡', badge: '电商白底' },
+  { value: 'home-lifestyle', label: '温暖家居', hint: '客厅台面 · 自然景深' },
+  { value: 'seasonal-lifestyle', label: '节日主题', hint: '圣诞/秋日自动适配', badge: '氛围感' },
+  { value: 'hanging-display', label: '悬挂展示', hint: '松枝/麻绳垂挂拍', badge: '挂件推荐' },
+  { value: 'flat-lay', label: '俯拍平铺', hint: '90° 俯拍 · 成套舒展' },
+  { value: 'woodland-moss', label: '森林苔藓', hint: '原木树片 · 苔藓森系' },
+  { value: 'hand-held', label: '掌心手持', hint: '手持特写 · 显迷你尺寸' },
 ]
 
 export function PhotographyControls(props: { value: PhotographySettings; onChange: (value: PhotographySettings) => void }): React.JSX.Element {
@@ -24,7 +32,7 @@ export function PhotographyControls(props: { value: PhotographySettings; onChang
   }
   const target = compositionTarget(value)
   const aspect = /^(\d+)[:x](\d+)$/.exec(value.aspect_ratio)
-  const sceneHelp = {
+  const sceneHelp: Record<PhotographySettings['photography_preset'], string> = {
     'preserve-original': '保留参考图环境；商品占比仍按构图设置处理。',
     'natural-tabletop': '温润原木桌面搭配柔和窗光与虚化室内景深（小挂饰未手动指定时自动切换悬挂实景）。',
     'home-lifestyle': '真实自然采光家居软装与纵深虚化，自动匹配主光与接触阴影。',
@@ -32,13 +40,15 @@ export function PhotographyControls(props: { value: PhotographySettings; onChang
     'hanging-display': '挂在松枝、横拉麻绳或挂钩上自然垂挂展示，保留顶部挂绳空间，适合毛毡挂件。',
     'flat-lay': '90° 正上方俯拍平铺展示（木板/亚麻/干净浅底），挂绳自然舒展，适合单件或成套挂饰。',
     'white-studio': '纯白无缝背景与白色承托面，柔和包裹光与自然底影，移除原图木桌和房间。',
+    'woodland-moss': '原木树片搭配自然绿色森林苔藓与柔和林间散射光，适合动物/蘑菇/森系毛毡。',
+    'hand-held': '自然掌心轻托特写，真实展示小摆件与迷你毛毡的精致比例与手工绒毛感。',
     custom: '把描述转成真实拍摄场景并重新匹配光线与阴影，不改变商品本身设计。',
   }
   return <section className={css.photographyControls} data-photography-controls="">
     <div className={css.photoTitle}>
-      摄影与构图 <small>{value.preserve_background || value.photography_preset === 'preserve-original' ? '原背景' : photographyPresets.find(preset => preset.value === value.photography_preset)?.label} · {value.framing_policy === 'preserve_reference' ? '原构图' : `主体约${Math.round(value.subject_height_ratio * 100)}%`}</small>
+      拍摄场景与构图 <small>{value.preserve_background || value.photography_preset === 'preserve-original' ? '原背景' : photographyPresets.find(preset => preset.value === value.photography_preset)?.label} · {value.framing_policy === 'preserve_reference' ? '原构图' : `主体约${Math.round(value.subject_height_ratio * 100)}%`}</small>
     </div>
-    <div className={css.photoSceneGrid} aria-label="快速拍摄场景">
+    <div className={css.photoSceneGrid} role="group" aria-label="羊毛毡拍摄场景">
       {quickScenes.map(scene => {
         const picked = value.photography_preset === scene.value
         return <button
@@ -46,25 +56,39 @@ export function PhotographyControls(props: { value: PhotographySettings; onChang
           type="button"
           className={css.photoSceneCard}
           aria-pressed={picked}
-          onClick={() => set({ photography_preset: scene.value, preserve_background: scene.value === 'preserve-original' })}
+          onClick={() => set({ photography_preset: scene.value, preserve_background: false })}
         >
           <span className={css.photoSceneSwatch} data-felt-scene={scene.value}>
+            <img src={SCENE_THUMBS.felt[scene.value]} alt="" className={css.photoSceneImg} />
+            {scene.badge ? <span className={css.photoSceneBadge}>{scene.badge}</span> : null}
             {picked ? <i className={css.photoSceneTick}><Check size={10} strokeWidth={3} /></i> : null}
           </span>
-          <span className={css.photoSceneLabel}>{scene.label}</span>
+          <span className={css.photoSceneText}>
+            <strong className={css.photoSceneLabel}>{scene.label}</strong>
+            <small>{scene.hint}</small>
+          </span>
         </button>
       })}
     </div>
+    <div className={css.photoSceneModeRow}>
+      <button
+        type="button"
+        className={css.photoModeBtn}
+        aria-pressed={value.photography_preset === 'preserve-original'}
+        onClick={() => set({ photography_preset: 'preserve-original', preserve_background: true })}
+      >
+        <Undo2 size={12} />保留原背景
+      </button>
+      <button
+        type="button"
+        className={css.photoModeBtn}
+        aria-pressed={value.photography_preset === 'custom'}
+        onClick={() => set({ photography_preset: 'custom', preserve_background: false })}
+      >
+        <PencilLine size={12} />自定义背景
+      </button>
+    </div>
     <div className={css.photographyFields}>
-      <label>摄影背景
-        <select
-          aria-label="摄影背景"
-          value={value.photography_preset}
-          onChange={event => set({ photography_preset: event.target.value as PhotographySettings['photography_preset'], preserve_background: event.target.value === 'preserve-original' })}
-        >
-          {photographyPresets.map(preset => <option key={preset.value} value={preset.value}>{preset.label}</option>)}
-        </select>
-      </label>
       <label>图片画幅
         <select aria-label="图片画幅" value={value.aspect_ratio} onChange={event => set({ aspect_ratio: event.target.value })}>
           {aspectRatios.map(ratio => <option key={ratio} value={ratio}>{ratio === 'auto' ? '沿用参考 / 自动' : ratio}</option>)}

@@ -1,18 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Check, ChevronLeft, ChevronRight, Copy, Download, Expand, ImagePlus, Layers,
-  LoaderCircle, Minus, Palette, Plus, RotateCcw, Sparkles, Stamp, Upload, Wand2, X,
+  LoaderCircle, Minus, Palette, PencilLine, Plus, RotateCcw, Sparkles, Stamp, Upload, Wand2, X,
 } from 'lucide-react'
+import type { CreativeBatchMode } from '../etsy/creative.ts'
 import {
   defaultLeatherSettings, leatherBlankStyles, leatherColors, leatherDisplays, leatherEngraveTones,
   leatherMaterials, leatherModes, leatherProducts, leatherScenes, normalizeLeatherSettings, type LeatherSettings,
 } from '../etsy/leather/options.ts'
+import { LeatherBlankGlyph, LeatherBlueprintPreview } from '../etsy/leather/preview.tsx'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
 import { CreationImageViewer } from './CreationImageViewer.tsx'
+import { BatchModeBar, CreativeListingPanel, CreativeSlotStrip, StudioFavoriteBar } from './CreativeExtras.tsx'
 import { copyImageUrl } from './image-clipboard.ts'
+import { SCENE_THUMBS } from './scene-thumbs.ts'
 import { StudioProgressBar, stageToProgressPhase } from './StudioProgressBar.tsx'
 import type { LeatherStudioProps, StudioRecord as RecordItem } from './creative-studio.ts'
-import { STUDIO_SHELF_ICONS } from './studio-shelf-icons.ts'
 import css from './leather-studio.module.css'
 
 type SlotKind = 'base' | 'pattern'
@@ -110,12 +113,60 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
   const [error, setError] = useState(''), [finished, setFinished] = useState<RecordItem>()
   const [dimensions, setDimensions] = useState<{ url: string; width: number; height: number }>()
   const [roomDrag, setRoomDrag] = useState(false)
+  const [batchMode, setBatchMode] = useState<CreativeBatchMode>('standard')
+  const [suiteScenes, setSuiteScenes] = useState<string[]>(['rustic_wood', 'warm_stone', 'suitcase', 'flat_map'])
+  const [skuColors, setSkuColors] = useState<string[]>(['caramel', 'forest', 'burgundy', 'charcoal'])
+  const [compareModelA, setCompareModelA] = useState<{ channelId: string; model: string } | undefined>(() => {
+    if (props.currentModel?.model) return props.currentModel
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    return flat[0]
+  })
+  const [compareModel, setCompareModel] = useState<{ channelId: string; model: string } | undefined>(() => {
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    const a = props.currentModel?.model ? props.currentModel : flat[0]
+    return flat.find(item => !(item.channelId === a?.channelId && item.model === a?.model)) ?? flat[1] ?? flat[0]
+  })
+  const [retryingId, setRetryingId] = useState('')
+  const [listingBusy, setListingBusy] = useState(false)
+  const [listingError, setListingError] = useState('')
+  const [showBlueprint, setShowBlueprint] = useState(false)
+
+  useEffect(() => {
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    if (!flat.length) return
+    const nextA = props.currentModel?.model && flat.some(item => item.channelId === props.currentModel!.channelId && item.model === props.currentModel!.model)
+      ? props.currentModel
+      : (compareModelA?.model ? compareModelA : flat[0])
+    if (nextA && (!compareModelA?.model || (props.currentModel?.model && (props.currentModel.model !== compareModelA.model || props.currentModel.channelId !== compareModelA.channelId)))) {
+      setCompareModelA(nextA)
+    }
+    if (!compareModel?.model || (nextA && compareModel.channelId === nextA.channelId && compareModel.model === nextA.model)) {
+      const alt = flat.find(item => !(item.channelId === nextA?.channelId && item.model === nextA?.model)) ?? flat[1] ?? flat[0]
+      if (alt) setCompareModel(alt)
+    }
+  }, [props.channels, props.currentModel?.channelId, props.currentModel?.model])
 
   const operation = useRef(0), touched = useRef(false), generating = useRef(false)
   const opened = useRef<{ id: string }>()
   const material = leatherMaterials(settings), latest = props.history[0]
   const record = selected === newDesign ? undefined : props.history.find(item => item.id === selected) ?? (finished?.id === selected ? finished : latest)
-  const pic = record?.images[index] ?? record?.images[0]
+  const allSlots = record?.slots?.length
+    ? record.slots
+    : (record?.images ?? []).map((img, i) => ({
+        id: img.id ?? `${record?.id ?? 'leather'}-${i}`,
+        index: i,
+        status: 'completed' as const,
+        url: img.url,
+        label: img.label,
+        model: img.model,
+        quality: img.quality,
+        durationMs: img.durationMs,
+        metadata: img.metadata,
+      }))
+  const selectedSlot = allSlots[index] ?? allSlots[0]
+  const pic = selectedSlot?.url
+    ? { id: selectedSlot.id, url: selectedSlot.url, label: selectedSlot.label, model: selectedSlot.model, quality: selectedSlot.quality, durationMs: selectedSlot.durationMs, metadata: selectedSlot.metadata }
+    : (record?.images[index] ?? record?.images[0])
   const compareSource = beforeUrl ?? record?.subject ?? refs.base
   const displayedUrl = compareBefore && compareSource ? compareSource : pic?.url
   const actual = dimensions && displayedUrl === dimensions.url ? dimensions : undefined
@@ -123,16 +174,21 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
   const activePending = record?.pending ? record : undefined
   const pending = !!activePending || submitting || revising
   const livePhase = activePending?.progress ? stageToProgressPhase(activePending.progress.phase) : 'submitted'
-  const liveTotal = activePending?.progress?.total ?? (revising ? 1 : settings.count)
+  const liveTotal = activePending?.progress?.total ?? (revising ? 1 : batchMode === 'suite' ? suiteScenes.length : batchMode === 'multi-color-sku' ? skuColors.length : batchMode === 'ab-compare' ? 2 : settings.count)
   const liveDone = activePending?.progress?.done ?? 0
   const liveQueuePos = activePending?.progress?.queuePosition
   const busy = props.busy || submitting || revising || reading
   const needsBaseForRedesign = settings.mode === 'redesign' && !refs.base
   const canSubmit = !needsBaseForRedesign && !busy && !pending
   const canRevise = !!pic && !!reviseText.trim() && !busy && !pending
+  const cleanPart = (s: string): string => s.replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 14)
   const previews = record?.images.map((image, i) => ({
-    id: record.id + '_' + i, src: image.url, title: record.title + ' · ' + (i + 1), downloadName: `皮革雕刻-${record.id}-${i + 1}`,
+    id: record.id + '_' + i,
+    src: image.url,
+    title: [record.title, image.label || `第 ${i + 1} 张`].filter(Boolean).join(' · '),
+    downloadName: ['皮革', cleanPart(material.product.label), cleanPart(image.label || material.color.label), cleanPart(material.scene.label), String(i + 1)].filter(Boolean).join('-'),
   })) ?? []
+  const activeCopy = pic && record?.creativeCopies ? record.creativeCopies[pic.id] : undefined
 
   function reuse(item: RecordItem): void {
     operation.current++; touched.current = true; setReading(false)
@@ -226,10 +282,15 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
       const [base, pattern] = await Promise.all([draftPhoto(refs.base), draftPhoto(refs.pattern)])
       const result = await props.generate({
         settings: normalizeLeatherSettings({ ...settings, ratio: '1:1' }),
+        batchMode,
+        ...(batchMode === 'suite' ? { suiteScenes } : {}),
+        ...(batchMode === 'multi-color-sku' ? { skuColors } : {}),
+        ...(batchMode === 'ab-compare' && compareModelA ? { compareModelA } : {}),
+        ...(batchMode === 'ab-compare' && compareModel ? { compareModel } : {}),
         ...(base ? { subject: base } : {}),
         ...(pattern ? { craft: pattern } : {}),
       })
-      setFinished(result); setSelected(result.id)
+      setFinished(result); setSelected(result.id); setShowBlueprint(false)
     } catch (caught) {
       setError(failure(caught))
     } finally {
@@ -293,7 +354,28 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
     setLightbox(false); setSelected(newDesign); setFinished(undefined)
     setSettings(defaultLeatherSettings); setRefs({}); setError(''); setIndex(0)
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
+    setBatchMode('standard'); setListingError(''); setShowBlueprint(false)
     props.onSelectRecord?.('')
+  }
+
+  const handleRetrySlot = async (imageId: string): Promise<void> => {
+    if (!record || !props.retrySlot || retryingId) return
+    setRetryingId(imageId); setError('')
+    try {
+      const next = await props.retrySlot(record.id, imageId)
+      setFinished(next)
+    } catch (caught) { setError(failure(caught)) }
+    finally { setRetryingId('') }
+  }
+
+  const handleGenerateListing = async (): Promise<void> => {
+    if (!record || !pic || !props.generateListing || listingBusy) return
+    setListingBusy(true); setListingError('')
+    try {
+      const next = await props.generateListing(record.id, pic.id)
+      setFinished(next)
+    } catch (caught) { setListingError(failure(caught)) }
+    finally { setListingBusy(false) }
   }
 
   useEffect(() => {
@@ -353,6 +435,11 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
               <h2 className={css.stageTitle}>{record?.title || '新建皮革激光雕刻'}</h2>
             </div>
             <div className={css.stageActions}>
+              {pic && (
+                <button type="button" className={css.chipButton} aria-pressed={showBlueprint} onClick={() => setShowBlueprint(v => !v)}>
+                  {showBlueprint ? '看成品图' : '素胚示意'}
+                </button>
+              )}
               {pic && compareSource && (
                 <button type="button" className={css.chipButton} aria-pressed={compareBefore} onClick={() => setCompareBefore(v => !v)}>
                   <Layers size={13} />{compareBefore ? '看成品' : beforeUrl ? '对比修改前' : '对比原图'}
@@ -394,7 +481,7 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
                 stages={activePending?.progress?.stages}
               />
             </div>
-          ) : pic && record ? (
+          ) : pic && record && !showBlueprint ? (
             <>
               {pending && (
                 <div className={css.progressBanner}>
@@ -455,9 +542,9 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
                 </>
               ) : (
                 <>
-                  <img className={css.heroBadge} src={STUDIO_SHELF_ICONS.leather} alt="" aria-hidden="true" />
+                  <LeatherBlueprintPreview settings={settings} />
                   <strong>直接拖入素皮胚 / 参考图或图案 Logo，一键生成 Etsy 激光雕刻主图</strong>
-                  <span>支持行李牌、护照夹及四款十字纹礼盒套装 · 严格纯激光烧灼雕刻 · 复刻 WildermarkGoods 实拍质感</span>
+                  <span>上方示意实时对应所选素胚款式、皮色与礼盒结构（款 A/B/C/D 一目了然）</span>
                 </>
               )}
               <div className={css.pills}>
@@ -470,23 +557,33 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
             </div>
           )}
 
-          {pic && record && (
-            <div className={css.resultFooter}>
-              <div className={css.thumbs}>
-                {record.images.map((image, i) => (
-                  <button key={image.url} type="button" aria-label={`查看第 ${i + 1} 张皮革成品`} aria-pressed={i === index && !compareBefore}
-                    onClick={() => { setCompareBefore(false); setIndex(i) }}>
-                    <img src={image.url} alt="" />
-                  </button>
-                ))}
-              </div>
-              <div className={css.metaLine}>
-                <small title={metadataHint(pic.metadata)}>{metadataLabel(pic.metadata)}</small>
-                {actual && <small data-leather-actual-size="">实际尺寸 {actual.width} × {actual.height}</small>}
-              </div>
-            </div>
+          {record && allSlots.length > 0 && (
+            <CreativeSlotStrip
+              slots={allSlots}
+              selectedSlotIndex={Math.min(index, Math.max(0, allSlots.length - 1))}
+              itemNoun="皮革成品"
+              onSelect={i => { setCompareBefore(false); setShowBlueprint(false); setIndex(i) }}
+              onRetrySlot={props.retrySlot ? id => { void handleRetrySlot(id) } : undefined}
+              retryingId={retryingId}
+              metaExtra={
+                <>
+                  {pic ? <small title={metadataHint(pic.metadata)}>{metadataLabel(pic.metadata)}</small> : null}
+                  {actual ? <small data-leather-actual-size="">实际尺寸 {actual.width} × {actual.height}</small> : null}
+                </>
+              }
+            />
           )}
         </div>
+
+        {pic && record && props.generateListing && (
+          <CreativeListingPanel
+            copy={activeCopy}
+            loading={listingBusy}
+            error={listingError}
+            disabled={busy || pending}
+            onGenerate={() => { void handleGenerateListing() }}
+          />
+        )}
 
         {pic && (
           <section className={css.reviseCard} aria-label="继续修改当前成品">
@@ -568,6 +665,21 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
                 ))}
               </div>
               {reading ? <small className={css.note}>正在读取图片…</small> : null}
+              <StudioFavoriteBar
+                scope="leather"
+                disabled={busy}
+                slots={[
+                  { key: 'base', label: settings.mode === 'redesign' ? '参考图' : '素皮胚', src: refs.base },
+                  { key: 'pattern', label: '图案Logo', src: refs.pattern },
+                ]}
+                onApply={(slotKey, dataUrl) => {
+                  touched.current = true
+                  setRefs(prev => ({ ...prev, [slotKey]: dataUrl }))
+                  if (slotKey === 'base') {
+                    setSettings(prev => ({ ...prev, blankStyle: prev.mode === 'blank' ? 'follow_upload' : prev.blankStyle, color: 'keep' }))
+                  }
+                }}
+              />
               <label className={css.field}>
                 <span>激光雕刻文字（可选）</span>
                 <input
@@ -636,7 +748,8 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
                       title={style.hint}
                       onClick={() => change({ blankStyle: style.id })}
                     >
-                      {style.short}
+                      <span className={css.blankIcon}><LeatherBlankGlyph id={style.id} /></span>
+                      <span>{style.short}</span>
                     </button>
                   ))}
                 </div>
@@ -671,7 +784,7 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
             <div className={css.section}>
               <div className={css.heading}>
                 <h4>拍摄场景</h4>
-                <small>纯激光深色烧灼</small>
+                <small>{material.scene.label}</small>
               </div>
               <div className={css.sceneGrid} role="group" aria-label="皮革拍摄场景">
                 {leatherScenes.map(scene => (
@@ -679,6 +792,7 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
                     aria-pressed={settings.scene === scene.id}
                     onClick={() => change({ scene: scene.id })}>
                     <span className={css.swatch} data-leather-scene={scene.id}>
+                      <img src={SCENE_THUMBS.leather[scene.id]} alt="" className={css.sceneImg} />
                       <span className={css.sceneTag}>{scene.badge}</span>
                     </span>
                     <span className={css.sceneText}>
@@ -689,6 +803,25 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
                   </button>
                 ))}
               </div>
+              <button
+                type="button"
+                className={css.customSceneBtn}
+                aria-pressed={settings.scene === 'custom'}
+                onClick={() => change({ scene: 'custom' })}
+              >
+                <PencilLine size={12} />自定义背景（自由填写拍摄环境）
+              </button>
+              {settings.scene === 'custom' && (
+                <textarea
+                  aria-label="皮革自定义背景"
+                  maxLength={300}
+                  rows={2}
+                  value={settings.customScene ?? ''}
+                  disabled={submitting || revising}
+                  placeholder="例如：平铺在深绿绒布礼盒旁，搭配复古车票与暖黄台灯侧光"
+                  onChange={event => change({ customScene: event.target.value })}
+                />
+              )}
 
               <label className={css.field}>
                 <span>补充要求（可选）</span>
@@ -709,6 +842,23 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
         <div className={css.generateDock}>
           {error || record?.error ? <div className={css.alert} role="alert">{error || record?.error}</div> : null}
           {props.modelDock ? <div className={css.modelSlot}>{props.modelDock}</div> : null}
+          <BatchModeBar
+            mode={batchMode}
+            onModeChange={setBatchMode}
+            suiteOptions={leatherScenes}
+            suiteScenes={suiteScenes}
+            onSuiteScenesChange={setSuiteScenes}
+            allowMultiColor
+            skuColors={skuColors}
+            onSkuColorsChange={setSkuColors}
+            channels={props.channels}
+            compareModelA={compareModelA}
+            onCompareModelAChange={setCompareModelA}
+            compareModel={compareModel}
+            onCompareModelChange={setCompareModel}
+            disabled={submitting || revising}
+          />
+          {batchMode === 'standard' && (
           <div className={css.countBlock}>
             <div className={css.countHeader}>
               <span>生成数量</span>
@@ -735,12 +885,19 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
               onChange={event => change({ count: Number(event.target.value) })}
             />
           </div>
+          )}
           <button type="button" className={css.primary} data-leather-generate="" onClick={() => { void submit() }} disabled={!canSubmit}>
             {pending
               ? <><LoaderCircle size={17} className={css.spin} />{revising ? '正在修改皮革图…' : '正在激光雕刻生图…'}</>
               : needsBaseForRedesign
                 ? <><ImagePlus size={16} />请先拖入一张参考图</>
-                : <><Sparkles size={17} />生成皮革雕刻 · {settings.count} 张</>}
+                : batchMode === 'suite'
+                  ? <><Sparkles size={17} />一键出 {suiteScenes.length} 场景套图</>
+                  : batchMode === 'multi-color-sku'
+                    ? <><Sparkles size={17} />批量生成 {skuColors.length} 色 SKU</>
+                    : batchMode === 'ab-compare'
+                      ? <><Sparkles size={17} />双模型 A/B 对比 · 2 张</>
+                      : <><Sparkles size={17} />生成皮革雕刻 · {settings.count} 张</>}
           </button>
         </div>
       </aside>

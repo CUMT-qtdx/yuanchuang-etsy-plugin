@@ -1,17 +1,20 @@
 import { useEffect, useRef, useState } from 'react'
 import {
   Check, ChevronLeft, ChevronRight, Copy, Download, Expand, Gem, ImagePlus, Layers, LoaderCircle,
-  Minus, Plus, RotateCcw, Sparkles, Sun, Upload, Wand2, X,
+  Minus, PencilLine, Plus, RotateCcw, Sparkles, Sun, Upload, Wand2, X,
 } from 'lucide-react'
+import type { CreativeBatchMode } from '../etsy/creative.ts'
 import {
   charmLightings, charmMaterials, charmScenes, defaultCharmSettings, normalizeCharmSettings,
   type CharmSettings,
 } from '../etsy/charm/options.ts'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
 import { CreationImageViewer } from './CreationImageViewer.tsx'
+import { BatchModeBar, CreativeListingPanel, CreativeSlotStrip, StudioFavoriteBar } from './CreativeExtras.tsx'
 import { StudioProgressBar, stageToProgressPhase } from './StudioProgressBar.tsx'
 import type { CharmStudioProps } from './creative-studio.ts'
 import { copyImageUrl } from './image-clipboard.ts'
+import { SCENE_THUMBS } from './scene-thumbs.ts'
 import css from './charm-studio.module.css'
 
 type RecordItem = CharmStudioProps['history'][number]
@@ -89,12 +92,58 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
   const [error, setError] = useState(''), [finished, setFinished] = useState<RecordItem>()
   const [dimensions, setDimensions] = useState<{ url: string; width: number; height: number }>()
   const [roomDrag, setRoomDrag] = useState(false)
+  const [batchMode, setBatchMode] = useState<CreativeBatchMode>('standard')
+  const [suiteScenes, setSuiteScenes] = useState<string[]>(['bag-black', 'hand-hold', 'white-flat', 'plate-flat'])
+  const [compareModelA, setCompareModelA] = useState<{ channelId: string; model: string } | undefined>(() => {
+    if (props.currentModel?.model) return props.currentModel
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    return flat[0]
+  })
+  const [compareModel, setCompareModel] = useState<{ channelId: string; model: string } | undefined>(() => {
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    const a = props.currentModel?.model ? props.currentModel : flat[0]
+    return flat.find(item => !(item.channelId === a?.channelId && item.model === a?.model)) ?? flat[1] ?? flat[0]
+  })
+  const [retryingId, setRetryingId] = useState('')
+  const [listingBusy, setListingBusy] = useState(false)
+  const [listingError, setListingError] = useState('')
+
+  useEffect(() => {
+    const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
+    if (!flat.length) return
+    const nextA = props.currentModel?.model && flat.some(item => item.channelId === props.currentModel!.channelId && item.model === props.currentModel!.model)
+      ? props.currentModel
+      : (compareModelA?.model ? compareModelA : flat[0])
+    if (nextA && (!compareModelA?.model || (props.currentModel?.model && (props.currentModel.model !== compareModelA.model || props.currentModel.channelId !== compareModelA.channelId)))) {
+      setCompareModelA(nextA)
+    }
+    if (!compareModel?.model || (nextA && compareModel.channelId === nextA.channelId && compareModel.model === nextA.model)) {
+      const alt = flat.find(item => !(item.channelId === nextA?.channelId && item.model === nextA?.model)) ?? flat[1] ?? flat[0]
+      if (alt) setCompareModel(alt)
+    }
+  }, [props.channels, props.currentModel?.channelId, props.currentModel?.model])
 
   const operation = useRef(0), touched = useRef(false), generating = useRef(false)
   const opened = useRef<{ id: string }>()
   const material = charmMaterials(settings), latest = props.history[0]
   const record = selected === newDesign ? undefined : props.history.find(item => item.id === selected) ?? (finished?.id === selected ? finished : latest)
-  const pic = record?.images[index] ?? record?.images[0]
+  const allSlots = record?.slots?.length
+    ? record.slots
+    : (record?.images ?? []).map((img, i) => ({
+        id: img.id ?? `${record?.id ?? 'charm'}-${i}`,
+        index: i,
+        status: 'completed' as const,
+        url: img.url,
+        label: img.label,
+        model: img.model,
+        quality: img.quality,
+        durationMs: img.durationMs,
+        metadata: img.metadata,
+      }))
+  const selectedSlot = allSlots[index] ?? allSlots[0]
+  const pic = selectedSlot?.url
+    ? { id: selectedSlot.id, url: selectedSlot.url, label: selectedSlot.label, model: selectedSlot.model, quality: selectedSlot.quality, durationMs: selectedSlot.durationMs, metadata: selectedSlot.metadata }
+    : (record?.images[index] ?? record?.images[0])
   const compareSource = beforeUrl ?? record?.subject ?? refs.subject
   const displayedUrl = compareBefore && compareSource ? compareSource : pic?.url
   const actual = dimensions && displayedUrl === dimensions.url ? dimensions : undefined
@@ -103,15 +152,20 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
   const activePending = record?.pending ? record : undefined
   const pending = !!activePending || submitting || revising
   const livePhase = activePending?.progress ? stageToProgressPhase(activePending.progress.phase) : 'submitted'
-  const liveTotal = activePending?.progress?.total ?? (revising ? 1 : settings.count)
+  const liveTotal = activePending?.progress?.total ?? (revising ? 1 : batchMode === 'suite' ? suiteScenes.length : batchMode === 'ab-compare' ? 2 : settings.count)
   const liveDone = activePending?.progress?.done ?? 0
   const liveQueuePos = activePending?.progress?.queuePosition
   const busy = props.busy || submitting || revising || reading
   const canSubmit = !!refs.subject && !busy && !pending
   const canRevise = !!pic && !!reviseText.trim() && !busy && !pending
+  const cleanPart = (s: string): string => s.replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 14)
   const previews = record?.images.map((image, i) => ({
-    id: record.id + '_' + i, src: image.url, title: record.title + ' · ' + (i + 1), downloadName: `挂饰-${record.id}-${i + 1}`,
+    id: record.id + '_' + i,
+    src: image.url,
+    title: [record.title, image.label || `第 ${i + 1} 张`].filter(Boolean).join(' · '),
+    downloadName: ['挂饰', cleanPart(image.label || material.scene.label), String(i + 1)].filter(Boolean).join('-'),
   })) ?? []
+  const activeCopy = pic && record?.creativeCopies ? record.creativeCopies[pic.id] : undefined
 
   function reuse(item: RecordItem): void {
     operation.current++; touched.current = true; setReading(false)
@@ -186,6 +240,10 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
       if (!subject) throw new Error('请先上传组装好的挂饰实物照片')
       const result = await props.generate({
         settings: normalizeCharmSettings({ ...settings, ratio: '1:1' }),
+        batchMode,
+        ...(batchMode === 'suite' ? { suiteScenes } : {}),
+        ...(batchMode === 'ab-compare' && compareModelA ? { compareModelA } : {}),
+        ...(batchMode === 'ab-compare' && compareModel ? { compareModel } : {}),
         subject,
         ...(detail ? { craft: detail } : {}),
       })
@@ -253,7 +311,24 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
     setLightbox(false); setSelected(newDesign); setFinished(undefined)
     setSettings(defaultCharmSettings); setRefs({}); setError(''); setIndex(0)
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
+    setBatchMode('standard'); setListingError('')
     props.onSelectRecord?.('')
+  }
+
+  const handleRetrySlot = async (imageId: string): Promise<void> => {
+    if (!record || !props.retrySlot || retryingId) return
+    setRetryingId(imageId); setError('')
+    try { setFinished(await props.retrySlot(record.id, imageId)) }
+    catch (caught) { setError(failure(caught)) }
+    finally { setRetryingId('') }
+  }
+
+  const handleGenerateListing = async (): Promise<void> => {
+    if (!record || !pic || !props.generateListing || listingBusy) return
+    setListingBusy(true); setListingError('')
+    try { setFinished(await props.generateListing(record.id, pic.id)) }
+    catch (caught) { setListingError(failure(caught)) }
+    finally { setListingBusy(false) }
   }
 
   useEffect(() => {
@@ -414,23 +489,33 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
             </div>
           )}
 
-          {pic && record && (
-            <div className={css.resultFooter}>
-              <div className={css.thumbs}>
-                {record.images.map((image, i) => (
-                  <button key={image.url} type="button" aria-label={`查看第 ${i + 1} 张挂饰`} aria-pressed={i === index && !compareBefore}
-                    onClick={() => { setCompareBefore(false); setIndex(i) }}>
-                    <img src={image.url} alt="" />
-                  </button>
-                ))}
-              </div>
-              <div className={css.metaLine}>
-                <small title={metadataHint(pic.metadata)}>{metadataLabel(pic.metadata)}</small>
-                {actual && <small data-charm-actual-size="">实际尺寸 {actual.width} × {actual.height}</small>}
-              </div>
-            </div>
+          {record && allSlots.length > 0 && (
+            <CreativeSlotStrip
+              slots={allSlots}
+              selectedSlotIndex={Math.min(index, Math.max(0, allSlots.length - 1))}
+              itemNoun="挂饰"
+              onSelect={i => { setCompareBefore(false); setIndex(i) }}
+              onRetrySlot={props.retrySlot ? id => { void handleRetrySlot(id) } : undefined}
+              retryingId={retryingId}
+              metaExtra={
+                <>
+                  {pic ? <small title={metadataHint(pic.metadata)}>{metadataLabel(pic.metadata)}</small> : null}
+                  {actual ? <small data-charm-actual-size="">实际尺寸 {actual.width} × {actual.height}</small> : null}
+                </>
+              }
+            />
           )}
         </div>
+
+        {pic && record && props.generateListing && (
+          <CreativeListingPanel
+            copy={activeCopy}
+            loading={listingBusy}
+            error={listingError}
+            disabled={busy || pending}
+            onGenerate={() => { void handleGenerateListing() }}
+          />
+        )}
 
         {pic && (
           <section className={css.reviseCard} aria-label="继续修改当前成品">
@@ -485,6 +570,15 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
               ))}
             </div>
             {reading ? <small className={css.note}>正在读取图片…</small> : null}
+            <StudioFavoriteBar
+              scope="charm"
+              disabled={busy}
+              slots={[
+                { key: 'subject', label: '挂饰原图', src: refs.subject },
+                { key: 'detail', label: '细节图', src: refs.detail },
+              ]}
+              onApply={(slotKey, dataUrl) => { touched.current = true; setRefs(prev => ({ ...prev, [slotKey]: dataUrl })) }}
+            />
           </div>
 
           <div className={css.section}>
@@ -497,6 +591,7 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
                   aria-pressed={settings.scene === scene.id}
                   onClick={() => change({ scene: scene.id })}>
                   <span className={css.swatch} data-charm-scene={scene.id}>
+                    <img src={SCENE_THUMBS.charm[scene.id]} alt="" className={css.sceneImg} />
                     <span className={css.sceneTag}>{scene.badge}</span>
                   </span>
                   <span className={css.sceneText}>
@@ -507,6 +602,26 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              className={css.customSceneBtn}
+              aria-pressed={settings.scene === 'custom'}
+              onClick={() => change({ scene: 'custom' })}
+            >
+              <PencilLine size={12} />自定义背景（自由填写拍摄环境）
+            </button>
+            {settings.scene === 'custom' && (
+              <textarea
+                className={css.customSceneInput}
+                aria-label="挂饰自定义背景"
+                maxLength={300}
+                rows={2}
+                value={settings.customScene ?? ''}
+                disabled={submitting || revising}
+                placeholder="例如：挂在焦糖棕麂皮托特包侧面，站在明亮玻璃橱窗前，干净无杂物"
+                onChange={event => change({ customScene: event.target.value })}
+              />
+            )}
 
             <div className={css.subBlock}>
               <div className={css.label}><strong><Sun size={14} />光线氛围</strong></div>
@@ -539,6 +654,20 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
         <div className={css.generateDock}>
           {error || record?.error ? <div className={css.alert} role="alert">{error || record?.error}</div> : null}
           {props.modelDock ? <div className={css.modelSlot}>{props.modelDock}</div> : null}
+          <BatchModeBar
+            mode={batchMode}
+            onModeChange={setBatchMode}
+            suiteOptions={charmScenes}
+            suiteScenes={suiteScenes}
+            onSuiteScenesChange={setSuiteScenes}
+            channels={props.channels}
+            compareModelA={compareModelA}
+            onCompareModelAChange={setCompareModelA}
+            compareModel={compareModel}
+            onCompareModelChange={setCompareModel}
+            disabled={submitting || revising}
+          />
+          {batchMode === 'standard' && (
           <div className={css.countBlock}>
             <div className={css.countHeader}>
               <span>生成数量</span>
@@ -565,10 +694,15 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
               onChange={event => change({ count: Number(event.target.value) })}
             />
           </div>
+          )}
           <button type="button" className={css.primary} data-charm-generate="" onClick={() => { void submit() }} disabled={!canSubmit}>
             {pending
               ? <><LoaderCircle size={17} className={css.spin} />{revising ? '正在修改挂饰…' : '正在生成挂饰主图…'}</>
-              : <><Sparkles size={17} />生成挂饰主图 · {settings.count} 张</>}
+              : batchMode === 'suite'
+                ? <><Sparkles size={17} />一键出 {suiteScenes.length} 场景套图</>
+                : batchMode === 'ab-compare'
+                  ? <><Sparkles size={17} />双模型 A/B 对比 · 2 张</>
+                  : <><Sparkles size={17} />生成挂饰主图 · {settings.count} 张</>}
           </button>
         </div>
       </aside>

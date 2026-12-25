@@ -318,6 +318,7 @@ import { removeProjectHistory } from './history-store.ts'
 import { createEtsyModels } from './etsy/models.ts'
 import { EtsyHostModel, HOST_MODEL_URL, resolveEtsyModels as resolveAnalysisModels, type EtsyHostServices } from './etsy/host-model.ts'
 import { createStudioModelControls } from './etsy/model-controls.ts'
+import { syncRemoteRulePacks } from './studios/rule-packs.ts'
 import { productStages } from './etsy/selected-copy.ts'
 import type { EtsyModelSettings } from './etsy/types.ts'
 import { SkillRunner, setSkillTranslate, canvasSkillCopy, type SkillAgentBackend, type SkillAgentHandle, type SkillCanvasBackend, type SkillChatBackend, type SkillRegistryBackend } from './skill-runner.ts'
@@ -1211,18 +1212,31 @@ export function apply(ctx: Context, config?: Config): (() => void) | void {
         // keep the last good snapshot (bundled or previously refreshed).
         const TEMPLATE_SYNC_INITIAL_DELAY_MS = 30_000
         const TEMPLATE_SYNC_INTERVAL_MS = 12 * 60 * 60 * 1000
+        const RULE_PACK_SYNC_INITIAL_DELAY_MS = 5_000
+        const RULE_PACK_SYNC_INTERVAL_MS = 30 * 60 * 1000
         let syncTimer: NodeJS.Timeout | undefined
+        let rulePackTimer: NodeJS.Timeout | undefined
         const runSync = (): void => {
           if (!resolve().enabled) return
           void syncAllTemplates().catch(() => { /* keep the last good snapshot */ })
+        }
+        const runRulePackSync = (): void => {
+          if (!resolve().enabled) return
+          void syncRemoteRulePacks().catch(() => { /* 断网或远端不可达时静默保留本地规则 */ })
         }
         const startTimer = setTimeout(runSync, TEMPLATE_SYNC_INITIAL_DELAY_MS)
         startTimer.unref?.()
         syncTimer = setInterval(runSync, TEMPLATE_SYNC_INTERVAL_MS)
         syncTimer.unref?.()
+        const ruleStartTimer = setTimeout(runRulePackSync, RULE_PACK_SYNC_INITIAL_DELAY_MS)
+        ruleStartTimer.unref?.()
+        rulePackTimer = setInterval(runRulePackSync, RULE_PACK_SYNC_INTERVAL_MS)
+        rulePackTimer.unref?.()
         return () => {
           clearTimeout(startTimer)
           clearInterval(syncTimer)
+          clearTimeout(ruleStartTimer)
+          clearInterval(rulePackTimer)
           for (const dispose of disposers) dispose()
         }
       },

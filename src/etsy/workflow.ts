@@ -22,6 +22,7 @@ import { directionFor, validateViewpoint } from './multi-view/view-direction-v1.
 import { createDirectionGuide } from './multi-view/direction-guide.ts'
 import { spatialLocks, reconcileSpatialReview } from './multi-view/spatial-v1.ts'
 import type { WorkroomId } from '../studios/registry.ts'
+import { applyRulePackAppendix } from '../studios/rule-packs.ts'
 
 export interface WorkflowDeps {
   queue: GenerationTaskQueue
@@ -243,7 +244,21 @@ export class EtsyWorkflow {
       this.products.unshift(product)
       if (reference) {
         product.copyMode = 'per-image'
-        product.images.forEach(image => { image.copyStage = product.copyTiming === 'selected' ? { status: 'skipped', attempts: 0 } : emptyStage(); image.copyFactsRevision = product.factsRevision ?? 1 })
+        product.images.forEach((img, idx) => {
+          img.copyStage = product.copyTiming === 'selected' ? { status: 'skipped', attempts: 0 } : emptyStage()
+          img.copyFactsRevision = product.factsRevision ?? 1
+          const slot = input.feltSlots?.[idx]
+          if (slot) {
+            img.slotLabel = slot.label
+            const baseSlotReq = slot.request ?? product.request
+            const { image: _sImg, images: _sImgs, ...persistedReq } = baseSlotReq
+            img.slotRequest = {
+              ...persistedReq,
+              n: 1,
+              ...(slot.photography ? { photography: slot.photography, size: slot.photography.aspect_ratio } : {}),
+            }
+          }
+        })
         product.planning = emptyStage(); product.creativity = reference.creativity; product.selectionRevision = 1
         await this.store.save(product); this.enqueue(() => this.runPlanning(product.id))
         return structuredClone(product)
@@ -262,6 +277,20 @@ export class EtsyWorkflow {
         await this.store.save(product)
         this.schedule(product)
         return structuredClone(product)
+      }
+      if (input.creativeSlots?.length) {
+        for (let i = 0; i < product.images.length; i++) {
+          const item = product.images[i]
+          const slot = input.creativeSlots[i]
+          if (!slot) continue
+          const { image: _sImg, images: _sImgs, ...persistedSlotReq } = slot.request
+          item.slotLabel = slot.label
+          item.slotPrompt = slot.prompt
+          item.slotRequest = { ...persistedSlotReq, n: 1 }
+          await this.dispatchImage(product, item, { ...persistedSlotReq, n: 1, image, images })
+        }
+        await this.store.save(product)
+        return this.withLiveQueueMeta(product)
       }
       for (const item of product.images) {
         await this.dispatchImage(product, item, { ...product.request, image, images })
@@ -314,7 +343,7 @@ export class EtsyWorkflow {
       }
     }
     item.visualRules = applied
-    return { ...request, prompt: applied.prompt, feltContext: visualContext, size: applied.photography.aspect_ratio }
+    return { ...request, prompt: applyRulePackAppendix('felt', applied.prompt, applied.photography.photography_preset), feltContext: visualContext, size: applied.photography.aspect_ratio }
   }
   private async dispatchImage(product: EtsyProduct, item: ProductImage, request: GenerateRequest): Promise<void> {
     if (product.cancelled || item.generation.status !== 'queued') return
@@ -349,9 +378,23 @@ export class EtsyWorkflow {
       const product = this.find(id)
       if (!product.referencePlan || product.cancelled || !product.images.some(image => image.kind !== 'view' && image.generation.status === 'queued')) return
       const references = await Promise.all(product.referenceFiles.map(file => this.store.dataUrl(id, file)))
+      const isAbCompare = product.images.length === 2
+        && product.images.every(img => img.slotLabel?.startsWith('模型A') || img.slotLabel?.startsWith('模型B'))
+      const sharedPlan = product.referencePlan.plans[0]
       for (const image of product.images) {
-        const plan = product.referencePlan.plans.find(plan => plan.id === image.planId)
-        if (image.kind !== 'view' && plan && image.generation.status === 'queued') await this.dispatchImage(product, image, { ...product.request, mode: 'edit', image: references[0], images: references.slice(1), prompt: referenceGenerationPrompt(product.referencePlan, plan, creativityMode(product.creativity), product.facts.requirements, CURRENT_MATERIAL) })
+        const plan = (isAbCompare && sharedPlan)
+          ? sharedPlan
+          : product.referencePlan.plans.find(plan => plan.id === image.planId)
+        if (image.kind !== 'view' && plan && image.generation.status === 'queued') {
+          const baseReq = image.slotRequest ?? product.request
+          await this.dispatchImage(product, image, {
+            ...baseReq,
+            mode: 'edit',
+            image: references[0],
+            images: references.slice(1),
+            prompt: referenceGenerationPrompt(product.referencePlan, plan, creativityMode(product.creativity), product.facts.requirements, CURRENT_MATERIAL),
+          })
+        }
       }
       await this.store.save(product)
     })
@@ -851,6 +894,95 @@ export class EtsyWorkflow {
       await this.store.save(product)
       return structuredClone(product)
     })
+  }
+  /** 单张失败原地补跑（绣绷 / 挂饰 / 皮革）：只重跑指定的这一张，已成功的兄弟图原封不动。 */
+  async retryCreativeSlot(id: string, imageId: string): Promise<EtsyProduct> {
+    return this.tx(async () => {
+      if (this.disposed) throw new Error('商品工作流已关闭')
+      if (this.deps.enabled?.() === false) throw new Error('生图插件已停用，请先在设置中启用')
+      const product = this.find(id)
+      if (!product.creative || product.creative.kind === 'reorder') throw new Error('当前记录不支持单张失败补跑')
+      const item = product.images.find(row => row.id === imageId)
+      if (!item) throw new Error('找不到对应的图片槽位')
+      if (['queued', 'running'].includes(item.generation.status)) throw new Error('这张图片正在生成中，请稍候')
+      if (item.generation.status === 'completed' && item.files.length > 0) throw new Error('这张图片已经生成成功，无需补跑')
+      const refs = await Promise.all(product.referenceFiles.map(file => this.store.dataUrl(product.id, file)))
+      const baseReq: GenerateRequest = item.slotRequest ?? product.request
+      product.cancelled = false
+      if (product.calls.length + 1 > product.options.maxCalls) {
+        product.options.maxCalls = product.calls.length + 1
+      }
+      item.files = []
+      item.metadata = undefined
+      item.taskId = undefined
+      item.generation = emptyStage()
+      await this.store.save(product)
+      await this.dispatchImage(product, item, {
+        ...baseReq,
+        n: 1,
+        ...(refs[0] ? { image: refs[0] } : {}),
+        ...(refs.length > 1 ? { images: refs.slice(1) } : {}),
+      })
+      await this.store.save(product)
+      return this.withLiveQueueMeta(product)
+    })
+  }
+  /** 按需为绣绷 / 挂饰 / 皮革的指定成品图生成 Etsy 英文标题、中文译名与 13 个 SEO 标签（绝不自动扣费）。 */
+  async generateCreativeListing(id: string, imageId?: string): Promise<EtsyProduct> {
+    const prep = await this.tx(async () => {
+      if (this.disposed) throw new Error('商品工作流已关闭')
+      if (this.deps.enabled?.() === false) throw new Error('生图插件已停用，请先在设置中启用')
+      const product = this.find(id)
+      if (!product.creative) throw new Error('羊毛毡工作台已有专属文案面板')
+      const target = (imageId ? product.images.find(row => row.id === imageId) : undefined)
+        ?? product.images.find(row => row.generation.status === 'completed' && row.files.length > 0)
+      if (!target || !target.files[0]) throw new Error('请先等成图完成后再生成标题与标签')
+      const config = this.deps.models().copy
+      if (!config.apiUrl || !config.model) throw new Error('请先在顶部模型选择或设置中配置规划/文案模型')
+      const imageDataUrl = await this.store.dataUrl(product.id, target.files[0])
+      const kind = product.creative.kind
+      const kindLabel = kind === 'hoop' ? '手工刺绣毛毡绣绷装饰画'
+        : kind === 'charm' ? '手工极简包包挂饰钥匙扣'
+          : kind === 'leather' ? '手工定制激光雕刻皮革行李牌/护照夹'
+            : '防水模切贴纸套装'
+      const materials = kind === 'hoop'
+        ? 'wool, cotton, linen, bamboo, wood, silk'
+        : kind === 'charm'
+          ? 'metal, glass, acrylic, resin, cotton, silk'
+          : kind === 'leather'
+            ? 'leather, metal'
+            : 'plastic'
+      const packaging = kind === 'leather' && (product.creative.settings.product === 'travel_set' || product.creative.settings.scene === 'oak_giftbox')
+        ? 'gift box, paper box'
+        : product.facts.packaging
+      const copyFacts = {
+        ...product.facts,
+        confirmed: true,
+        name: product.displayName?.trim() || product.facts.name || kindLabel,
+        materials: product.facts.materials || materials,
+        packaging,
+        processing: product.facts.processing || 'handmade, hand-crafted',
+        personalization: product.facts.personalization || (kind === 'leather' ? 'custom engraved monogram, name or logo' : kind === 'hoop' ? 'custom pet or portrait embroidery' : ''),
+        requirements: [kindLabel, target.slotLabel ? `展示版本：${target.slotLabel}` : '', product.facts.requirements].filter(Boolean).join('；'),
+      }
+      return { productId: product.id, imageId: target.id, config, copyFacts, imageDataUrl }
+    })
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 90_000)
+    try {
+      const generated = await (this.deps.client ?? liveEtsyModels).copy(prep.config, prep.copyFacts, controller.signal, {
+        image: prep.imageDataUrl,
+        imageId: prep.imageId,
+      })
+      return await this.tx(async () => {
+        const product = this.find(prep.productId)
+        product.creativeCopies = { ...(product.creativeCopies ?? {}), [prep.imageId]: generated }
+        await this.store.save(product)
+        return this.withLiveQueueMeta(product)
+      })
+    } finally {
+      clearTimeout(timer)
+    }
   }
   async updateBudget(id: string, maxCalls: number): Promise<EtsyProduct> {
     return this.tx(async () => {

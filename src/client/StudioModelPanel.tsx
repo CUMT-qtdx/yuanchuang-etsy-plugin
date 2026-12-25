@@ -17,11 +17,14 @@ const analysisKey = (selection: StudioModelChoices['analysis']): string =>
 export function StudioModelPanel(props: {
   request: () => GenerateRequest
   syncKey?: string
+  roomLabel?: string
+  roomCustomModel?: boolean
   variant?: 'bar' | 'compact'
   resolution?: ReferenceResolution
   only1K?: boolean
   onResolutionChange?: (next: ReferenceResolution) => void
   onSaved?: (image: ModelPickerValue) => Promise<void>
+  onApplyAllRooms?: (image: ModelPickerValue) => Promise<void>
   onSaving: (saving: boolean) => void
 }): React.JSX.Element {
   const variant = props.variant ?? 'bar'
@@ -157,7 +160,21 @@ export function StudioModelPanel(props: {
             disabled={saving || !view?.writable}
             onChange={choice => { void save(choice, analysis) }}
           />
-          <small>全部工作台共用这个生图模型选择。</small>
+          <small>
+            {props.roomLabel
+              ? (props.roomCustomModel ? `已为「${props.roomLabel}」工作台独立记住此模型，切工作台自动切回。` : `切换模型后将自动为「${props.roomLabel}」工作台记住。`)
+              : '切换后自动记住当前工作台默认生图模型。'}
+          </small>
+          {props.onApplyAllRooms && image.model ? (
+            <button
+              type="button"
+              style={{ alignSelf: 'flex-start', padding: '3px 9px', fontSize: 11.5 }}
+              disabled={saving}
+              onClick={() => { void props.onApplyAllRooms?.(image) }}
+            >
+              设为全部工作台通用
+            </button>
+          ) : null}
         </div>
         <label>规划／检查／文案模型
           <select
