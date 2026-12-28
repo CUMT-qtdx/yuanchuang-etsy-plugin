@@ -11,11 +11,13 @@ const quickScenes: ReadonlyArray<{
   hint: string
   badge?: string
 }> = [
-  { value: 'natural-tabletop', label: '木质桌面', hint: '温润原木 · 柔和窗光', badge: '主力常用' },
+  { value: 'natural-tabletop', label: '复古实木桌', hint: '哑光原木 · 阴天漫射', badge: '主力常用' },
+  { value: 'whitewashed-wood', label: '浅白做旧木桌', hint: '做旧白木 · 灰绿墙帘', badge: '写实常用' },
+  { value: 'soft-grey-felt', label: '浅灰毛呢纯底', hint: '纯灰布景 · 质感特写', badge: '质感特写' },
+  { value: 'home-lifestyle', label: '柔和窗景', hint: '实木窗台 · 阴天景深' },
   { value: 'white-studio', label: '纯白影棚', hint: '干净无杂 · 突出毛毡', badge: '电商白底' },
-  { value: 'home-lifestyle', label: '温暖家居', hint: '客厅台面 · 自然景深' },
   { value: 'seasonal-lifestyle', label: '节日主题', hint: '圣诞/秋日自动适配', badge: '氛围感' },
-  { value: 'hanging-display', label: '悬挂展示', hint: '松枝/麻绳垂挂拍', badge: '挂件推荐' },
+  { value: 'hanging-display', label: '悬挂展示', hint: '松枝/麻绳垂挂拍', badge: '挂件适用' },
   { value: 'flat-lay', label: '俯拍平铺', hint: '90° 俯拍 · 成套舒展' },
   { value: 'woodland-moss', label: '森林苔藓', hint: '原木树片 · 苔藓森系' },
   { value: 'hand-held', label: '掌心手持', hint: '手持特写 · 显迷你尺寸' },
@@ -34,14 +36,16 @@ export function PhotographyControls(props: { value: PhotographySettings; onChang
   const aspect = /^(\d+)[:x](\d+)$/.exec(value.aspect_ratio)
   const sceneHelp: Record<PhotographySettings['photography_preset'], string> = {
     'preserve-original': '保留参考图环境；商品占比仍按构图设置处理。',
-    'natural-tabletop': '温润原木桌面搭配柔和窗光与虚化室内景深（小挂饰未手动指定时自动切换悬挂实景）。',
-    'home-lifestyle': '真实自然采光家居软装与纵深虚化，自动匹配主光与接触阴影。',
-    'seasonal-lifestyle': '按商品主题自动匹配实景氛围（圣诞/森系/秋日/书房/温馨家居），环境光与商品自然融合。',
+    'natural-tabletop': '哑光复古实木桌面搭配冷中性阴天窗光与浅灰米虚化背景，无太阳黄光与杂物（小挂饰未手动指定时自动切换悬挂实景）。',
+    'whitewashed-wood': '浅白做旧刷漆木板台面，背景为柔和灰绿哑光墙面与一侧亚麻竖帘，阴天冷中性散射光，干净克制。',
+    'soft-grey-felt': '无缝浅冷灰哑光毛呢/亚麻布景与同色台面，极简纯净无道具，阴天漫射光突出原毛纤维层次。',
+    'home-lifestyle': '深核桃木窗台搭配窗外阴天柔焦绿植，冷中性自然漫射光与真实接触阴影，无太阳光斑。',
+    'seasonal-lifestyle': '按商品主题自动匹配实景氛围（圣诞/森系/秋日/书房/静谧家居），阴天自然漫射光融合物体。',
     'hanging-display': '挂在松枝、横拉麻绳或挂钩上自然垂挂展示，保留顶部挂绳空间，适合毛毡挂件。',
-    'flat-lay': '90° 正上方俯拍平铺展示（木板/亚麻/干净浅底），挂绳自然舒展，适合单件或成套挂饰。',
-    'white-studio': '纯白无缝背景与白色承托面，柔和包裹光与自然底影，移除原图木桌和房间。',
-    'woodland-moss': '原木树片搭配自然绿色森林苔藓与柔和林间散射光，适合动物/蘑菇/森系毛毡。',
-    'hand-held': '自然掌心轻托特写，真实展示小摆件与迷你毛毡的精致比例与手工绒毛感。',
+    'flat-lay': '90° 正上方俯拍平铺展示（哑光木板/亚麻/浅灰底），挂绳自然舒展，适合单件或成套挂饰。',
+    'white-studio': '纯白无缝背景与白色承托面，冷中性柔和包裹光与自然底影，移除原图木桌和房间。',
+    'woodland-moss': '原木树片搭配自然绿色森林苔藓与阴天林间散射光，适合动物/蘑菇/森系毛毡。',
+    'hand-held': '自然掌心轻托特写，阴天漫射光真实展示小摆件与迷你毛毡的精致比例与手工绒毛感。',
     custom: '把描述转成真实拍摄场景并重新匹配光线与阴影，不改变商品本身设计。',
   }
   return <section className={css.photographyControls} data-photography-controls="">

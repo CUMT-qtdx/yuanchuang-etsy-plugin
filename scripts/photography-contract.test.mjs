@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm, realpath } from 'node:fs/promises'
 import path from 'node:path'
 import { tmpdir } from 'node:os'
-import { composeFeltPrompt, makeFeltContext, normalizePhotography, defaultPhotography, CURRENT_MATERIAL } from '../.etsy-test/host.js'
+import { composeFeltPrompt, makeFeltContext, normalizePhotography, defaultPhotography, CURRENT_MATERIAL, referencePlannerSystem, resolveStyleTone, REALISTIC_MATURE_TEXTURE_V2, REALISTIC_MATURE_AESTHETIC_V2, NEGATIVE_FELT_REALISTIC_V2, NEGATIVE_FELT_V2 } from '../.etsy-test/host.js'
 import { fixture, input, facts } from './etsy-fixture.mjs'
 
 const sourcePhoto = { ...defaultPhotography(), photography_preset: 'preserve-original', preserve_background: true }
@@ -119,4 +119,48 @@ test('主题生活场景自动识别森系/万圣/圣诞等主题，不退回生
 
   const halloween = render({ ...defaultPhotography(), photography_preset: 'seasonal-lifestyle' }, { userRequirements: '万圣节女巫帽小黑猫' })
   assert.match(halloween.prompt, /autumn-evening wooden shelf/i)
+})
+
+test('LanStudioAU 对标写实成熟风：新增两款经典场景、全线去除暖黄太阳光且风格切换生效', () => {
+  const ww = normalizePhotography({ ...defaultPhotography(), photography_preset: 'whitewashed-wood', style_tone: 'realistic', explicit_controls: ['background'] })
+  assert.equal(ww.photography_preset, 'whitewashed-wood')
+  assert.equal(ww.style_tone, 'realistic')
+  const wwOut = composeFeltPrompt(makeFeltContext({ basePrompt: 'Needle-felted lop-eared bunny figurine seated calmly.', stage: 'generation', task: 'redesign', materialPreset: CURRENT_MATERIAL, photography: ww }), 'gemini-3.1-flash-image')
+  assert.match(wwOut.prompt, /whitewashed \/ pale off-white painted wooden plank tabletop/i)
+  assert.match(wwOut.prompt, /matte muted sage-grey/i)
+  assert.match(wwOut.prompt, /overcast|north-facing/i)
+  assert.doesNotMatch(wwOut.prompt, /warm golden|afternoon sunlight|sunlit/i)
+  assert.ok(wwOut.prompt.includes(REALISTIC_MATURE_TEXTURE_V2))
+  assert.ok(wwOut.prompt.includes(REALISTIC_MATURE_AESTHETIC_V2))
+  assert.ok(wwOut.prompt.includes(NEGATIVE_FELT_REALISTIC_V2))
+
+  const sg = normalizePhotography({ ...defaultPhotography(), photography_preset: 'soft-grey-felt', explicit_controls: ['background'] })
+  assert.equal(sg.photography_preset, 'soft-grey-felt')
+  assert.equal(resolveStyleTone(sg), 'realistic')
+  const sgOut = composeFeltPrompt(makeFeltContext({ basePrompt: 'Needle-felted red panda standing on all fours.', stage: 'generation', task: 'redesign', materialPreset: CURRENT_MATERIAL, photography: sg }), 'gemini-3.1-flash-image')
+  assert.match(sgOut.prompt, /cool-grey wool-felt/i)
+  assert.doesNotMatch(sgOut.prompt, /warm golden|afternoon sunlight|sunlit/i)
+
+  const tableOut = composeFeltPrompt(makeFeltContext({ basePrompt: 'Needle-felted ferret standing upright.', stage: 'generation', task: 'redesign', materialPreset: CURRENT_MATERIAL, photography: { ...defaultPhotography(), photography_preset: 'natural-tabletop', explicit_controls: ['background'] } }), 'gemini-3.1-flash-image')
+  assert.match(tableOut.prompt, /solid-wood table/i)
+  assert.doesNotMatch(tableOut.prompt, /warm golden|afternoon sunlight|sunlit/i)
+
+  const cute = normalizePhotography({ ...defaultPhotography(), photography_preset: 'natural-tabletop', style_tone: 'gentle-cute', explicit_controls: ['background'] })
+  const cuteOut = composeFeltPrompt(makeFeltContext({ basePrompt: 'Needle-felted doll.', stage: 'generation', task: 'redesign', materialPreset: CURRENT_MATERIAL, photography: cute }), 'gemini-3.1-flash-image')
+  assert.ok(!cuteOut.prompt.includes(REALISTIC_MATURE_AESTHETIC_V2))
+  assert.ok(!cuteOut.prompt.includes(REALISTIC_MATURE_TEXTURE_V2))
+  assert.ok(cuteOut.prompt.includes(NEGATIVE_FELT_V2))
+
+  // 原封不动模式保留写实原毛质感，但不注入改比例审美段，避免破坏原款锁。
+  const preserveOut = render({ ...defaultPhotography(), photography_preset: 'whitewashed-wood', style_tone: 'realistic', explicit_controls: ['background'] })
+  assert.ok(preserveOut.prompt.includes(REALISTIC_MATURE_TEXTURE_V2))
+  assert.ok(!preserveOut.prompt.includes(REALISTIC_MATURE_AESTHETIC_V2))
+
+  // 规划模型提示词随 style_tone 切换。
+  const realisticPlanner = referencePlannerSystem('balanced', { count: 4, task: 'redesign', references: [], materialPreset: CURRENT_MATERIAL, photography: ww })
+  assert.match(realisticPlanner, /写实成熟风/)
+  assert.match(realisticPlanner, /粉色腮红/)
+  const cutePlanner = referencePlannerSystem('balanced', { count: 4, task: 'redesign', references: [], materialPreset: CURRENT_MATERIAL, photography: cute })
+  assert.match(cutePlanner, /温和萌系/)
+  assert.doesNotMatch(cutePlanner, /严禁在用户未要求时自行改成大头/)
 })

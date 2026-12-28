@@ -24,7 +24,7 @@ export const STUDIO_MODULES: readonly StudioModuleMeta[] = [
   {
     id: 'felt',
     label: '羊毛毡',
-    moduleVersion: '2.3.0',
+    moduleVersion: '2.4.0',
     ruleVersion: 'needle_felt_v2_0',
     shelfTitle: '创作档案',
     shelfAriaLabel: '羊毛毡创作档案',

@@ -1,13 +1,13 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-28T07:36:00Z",
+  "updatedAt": "2026-12-28T09:58:00Z",
   "packs": {
     "felt": {
       "schema": 1,
       "workroom": "felt",
       "ruleVersion": "needle_felt_v2_0",
-      "updatedAt": "2026-12-25T00:00:00Z",
-      "summary": "羊毛毡内置基准规则（材质锁定 + 真实自然光场景）"
+      "updatedAt": "2026-12-28T09:58:00Z",
+      "summary": "羊毛毡内置基准规则（写实成熟风/温和萌系双风格 + 阴天漫射光 + 浅白做旧木桌/浅灰毛呢纯底场景）"
     },
     "hoop": {
       "schema": 1,
@@ -34,7 +34,7 @@
       "schema": 1,
       "workroom": "leather",
       "ruleVersion": "leather_rules_v2",
-      "updatedAt": "2026-12-28T07:36:00Z",
+      "updatedAt": "2026-12-28T09:58:00Z",
       "summary": "皮革雕刻内置基准规则 v2（不限皮具品类 + 激光原色/金箔色/银箔色三工艺 + 仅改雕刻质感锁景与3档立体感）"
     }
   }

@@ -440,6 +440,9 @@
 }
 .taskSingleField { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--yc-ink) }
 .taskSingleField select { width: 100% }
+.styleToneHead { display: flex; align-items: baseline; justify-content: space-between; gap: 8px }
+.styleToneHead strong { font-size: 13px; font-weight: 500; flex: none }
+.styleToneHead small { font-size: 11px; color: #728075; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
 
 /* 摄影快捷场景实拍缩略图卡片（与挂饰/绣绷/皮革四平台统一视觉） */
 .feltFrame .photographyControls { background: #faf7f2; border-color: #e7e1d6; border-radius: 12px; padding: 10px 11px }

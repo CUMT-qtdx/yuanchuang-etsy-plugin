@@ -146,7 +146,7 @@ export function makeEtsyRoutes(deps: {
 
       let feltSlots: import('./types.ts').FeltSlotSpec[] | undefined
       if (feltBatchMode === 'suite') {
-        const defaultFeltSuite = ['natural-tabletop', 'white-studio', 'home-lifestyle', 'seasonal-lifestyle']
+        const defaultFeltSuite = ['natural-tabletop', 'whitewashed-wood', 'soft-grey-felt', 'home-lifestyle']
         const picked = (rawSuiteScenes.length ? rawSuiteScenes : defaultFeltSuite)
           .map(val => photographyPresets.find(p => p.value === val && p.value !== 'custom' && p.value !== 'preserve-original'))
           .filter((p): p is NonNullable<typeof p> => !!p)

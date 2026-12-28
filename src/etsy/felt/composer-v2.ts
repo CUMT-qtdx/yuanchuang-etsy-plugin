@@ -1,14 +1,19 @@
 import { compositionTarget, targetCompositionBlock } from './photography-contract.ts'
 import type { FeltApplication, FeltRequestContext, FeltAdapter } from './types.ts'
-import { normalizePhotography, effectivePhotography, photographyBlockV2 as photographyBlock, PHOTOGRAPHY_VERSION } from './photography-options.ts'
+import { normalizePhotography, effectivePhotography, photographyBlockV2 as photographyBlock, PHOTOGRAPHY_VERSION, resolveStyleTone } from './photography-options.ts'
 import { explicitBackground } from './photography-v1.ts'
 import { COMPOSITION_VERSION } from './composition-v1.ts'
 import { STUDIO_MATERIAL_V2, STUDIO_MATERIAL_REVISION, NEEDLE_FELT_CORE_V2, normalizeMaterialPlanV2, materialPlanBlockV2, stripOwnedBlocksV2 } from './material-policy-v2.ts'
 import { isOrnamentContext, ORNAMENT_CRAFT_V1, ORNAMENT_MODULE, ORNAMENT_NEGATIVE_V1, ORNAMENT_RULES_VERSION } from './ornament-v1.ts'
 import { DESIGN_PRESERVATION_MODULE, preservationTaskInstruction, preservationMaterialScope, referenceFirstDesignBrief } from '../design-preservation.ts'
 
-// 负面清单沿用 v1.0.2 原词；冲突取舍统一由 PRIORITY 一句决定，这里不再单独写“除计划变化外”。
+// 温和萌系（老人物/Q版兼容）负面清单。
 export const NEGATIVE_FELT_V2 = 'Keep the established geometry, motifs, attachments and supported connections that the PRIORITY items do not change. No components beyond the design and its planned changes, no artificial dirt, damage or exaggerated needle holes. On needle-felted wool parts, no knitted or crochet stitches, woven grids, periodic textile patterns, synthetic plush, combed or brushed animal fur streaks, un-felted loose roving strands, shaggy hairiness, excessive wispy stray fibers, artificial loose hairs, artificial floating fuzz or artificial speckles. No plastic, ceramic, silicone or resin appearance or gloss, CGI sheen or CGI texture, airbrushed smoothness, floating accessories, fused bodies or unsupported thin parts.'
+
+// 写实成熟风（对标 LanStudioAU）核心质感与审美补充：保留真实原毛颗粒交错、天然多色阶混纺杂色与柔和手工微绒边缘，杜绝 Q 版大头、无故红腮红、磨皮玩具感与暖黄太阳光。
+export const REALISTIC_MATURE_TEXTURE_V2 = 'ARTISAN REALISM (BENCHMARK MATURE STUDIO WOOL CRAFT): Emphasize raw, authentic hand-poked carded wool character—clearly visible fine short interlocked fiber texture, natural multi-tone heathered wool blending (subtle 2–3 shade mottled earthy tones on natural fur/coats rather than flat uniform paint), and a soft, genuinely organic slightly fuzzy hand-felted edge contour. Avoid over-smoothed, airbrushed, or candy-like vinyl/toy finishes.'
+export const REALISTIC_MATURE_AESTHETIC_V2 = 'MATURE REALISTIC SCULPTURE PROPORTIONS & EXPRESSION: Favor lifelike naturalistic anatomy, believable body weight, subtle realistic posture, and calm, understated, slightly deadpan or serene expressions with realistically small recessed dark glass bead eyes. Strictly avoid chibi/kawaii oversized heads, cartoonish exaggerated smiles, unrequested pink blush cheeks, pastel candy palettes, or childish miniature bags/bows unless explicitly requested by the user.'
+export const NEGATIVE_FELT_REALISTIC_V2 = 'Keep the established geometry, motifs, attachments and supported connections that the PRIORITY items do not change. No components beyond the design and its planned changes, no artificial dirt or exaggerated needle holes. On needle-felted wool parts, no knitted or crochet stitches, woven grids, periodic textile patterns, synthetic plush fabric, or combed long doll hair. Strictly NO chibi/kawaii big-head toy stylization, NO unrequested pink blush cheeks, NO candy-pastel coloring, NO plastic/ceramic/resin gloss, NO airbrushed smoothness, NO CGI sheen, NO warm yellow sunbeams or golden backlit rim-light glow, NO floating accessories or unsupported thin parts.'
 
 // v2只组合一次材料意图。自然语言设计和用户要求原样传递，不自动替换、拒绝。
 export function composeStudioV2(context: FeltRequestContext, model: string, adapter: FeltAdapter): FeltApplication {
@@ -58,6 +63,15 @@ export function composeStudioV2(context: FeltRequestContext, model: string, adap
     ? 'PRIORITY: The original reference image is the sole authority for visible product design. Explicit user edits override only their stated scope. Machine-written descriptions, category names and inferred part lists do not authorize additions or reconstructions. Material and photography instructions change their own scopes only. When correcting a generated result, compare geometry directly with the original reference. Preserve its environment only when the photography setting says preserve-original; any selected new scene replaces it. The composition target controls the complete product size in the output, not its anatomy.'
     : editing ? 'PRIORITY (highest first): 1) the latest edit; 2) user requirements; 3) every other detail of image 1, the selected design, framed and lit as the photography and composition settings below describe; 4) material defaults. A higher item overrides any conflicting lower item. Change only what the latest edit asks for.'
       : 'PRIORITY (highest first): 1) user requirements; 2) the planned changes in DESIGN; 3) identity details kept from the reference; 4) the selected photography and composition; 5) material defaults. A higher item overrides any conflicting lower item. Every planned change must be visible; never return the reference unchanged.'
+  const styleTone = resolveStyleTone(photography)
+  const realisticTone = styleTone === 'realistic'
+  const materialBlock = [
+    NEEDLE_FELT_CORE_V2,
+    realisticTone ? REALISTIC_MATURE_TEXTURE_V2 : '',
+    realisticTone && !preserve && !ornament ? REALISTIC_MATURE_AESTHETIC_V2 : '',
+    ornament ? ORNAMENT_CRAFT_V1 : '',
+  ].filter(Boolean).join('\n\n')
+  const surfaceLimits = ornament ? ORNAMENT_NEGATIVE_V1 : realisticTone ? NEGATIVE_FELT_REALISTIC_V2 : NEGATIVE_FELT_V2
   const prompt = [
     '[STUDIO_MATERIAL_V2]',
     priority,
@@ -68,9 +82,9 @@ export function composeStudioV2(context: FeltRequestContext, model: string, adap
     `DESIGN:\n${brief}`,
     'PRESENTATION SCOPE: Product design preservation does not lock the reference background, supporting surface, lighting or camera distance. Use the selected photographic scene and composition below for those properties.',
     context.compositionGuide ? `LAYOUT GUIDE: Image ${context.compositionGuide.image} is only a layout guide with two horizontal boundaries marking the target product top and bottom. Use this spatial guide for the final framing; it is not a product reference or a background. Do not render its blue marks or tinted field in the output.` : '',
-    `MATERIAL:\n${ornament ? `${NEEDLE_FELT_CORE_V2}\n\n${ORNAMENT_CRAFT_V1}` : NEEDLE_FELT_CORE_V2}`,
+    `MATERIAL:\n${materialBlock}`,
     preserve ? preservationMaterialScope : materialPlanBlockV2(resolved.plan, editing),
-    `SURFACE LIMITS:\n${ornament ? ORNAMENT_NEGATIVE_V1 : NEGATIVE_FELT_V2}`,
+    `SURFACE LIMITS:\n${surfaceLimits}`,
     context.multiReference && !preserve ? 'Use each reference only for its assigned role. Material references supply surface appearance, while the subject reference and design brief determine identity.' : '',
     `[felt_photography_v1_0] ${photographicScene}`,
     `[felt_composition_v1_0] ${targetCompositionBlock(photography)}`,

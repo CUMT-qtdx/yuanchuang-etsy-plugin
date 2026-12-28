@@ -4,14 +4,37 @@ import { compositionBlock as baseComposition } from './composition-v1.ts'
 import type { FeltScene } from './types.ts'
 import { photographicEnvironment } from './photography-contract.ts'
 export { PHOTOGRAPHY_VERSION, defaultPhotography, aspectRatios } from './photography-v1.ts'
+
+export const feltStyleTones = [
+  { value: 'realistic', label: '写实成熟风', hint: '对标 LanStudioAU：自然动物比例、粗颗粒混纺原毛、无腮红克制神态、阴天漫射光' },
+  { value: 'gentle-cute', label: '温和萌系', hint: '保留柔和圆润比例与温和可爱手作风格（适合老款人物/Q版摆件）' },
+] as const
+export type FeltStyleTone = typeof feltStyleTones[number]['value']
+
 export const extraFeltPresets = [
+  { value: 'whitewashed-wood', label: '浅白做旧木桌' },
+  { value: 'soft-grey-felt', label: '浅灰毛呢纯底' },
   { value: 'woodland-moss', label: '森林苔藓' },
   { value: 'hand-held', label: '掌心手持' },
 ] as const
 export const photographyPresets = [...builtInPresets, ...extraFeltPresets, { value: 'custom', label: '自定义背景' }] as const
-export type PhotographySettings = Omit<BaseSettings, 'photography_preset'> & { photography_preset: BaseSettings['photography_preset'] | 'woodland-moss' | 'hand-held' | 'custom'; custom_background?: string; scene_theme?: FeltScene; explicit_controls?: Array<'background' | 'framing' | 'aspect'> }
-const isExtendedPreset = (v: unknown): v is 'woodland-moss' | 'hand-held' | 'custom' => v === 'woodland-moss' || v === 'hand-held' || v === 'custom'
+type ExtendedScenePreset = typeof extraFeltPresets[number]['value']
+export type PhotographySettings = Omit<BaseSettings, 'photography_preset'> & {
+  photography_preset: BaseSettings['photography_preset'] | ExtendedScenePreset | 'custom'
+  custom_background?: string
+  scene_theme?: FeltScene
+  explicit_controls?: Array<'background' | 'framing' | 'aspect'>
+  style_tone?: FeltStyleTone
+}
+const isExtendedScenePreset = (v: unknown): v is ExtendedScenePreset =>
+  v === 'whitewashed-wood' || v === 'soft-grey-felt' || v === 'woodland-moss' || v === 'hand-held'
+const isExtendedPreset = (v: unknown): v is ExtendedScenePreset | 'custom' =>
+  v === 'custom' || isExtendedScenePreset(v)
+const isStyleTone = (v: unknown): v is FeltStyleTone => v === 'realistic' || v === 'gentle-cute'
 const toBase = (settings: PhotographySettings): BaseSettings => ({ ...settings, photography_preset: isExtendedPreset(settings.photography_preset) ? 'natural-tabletop' : settings.photography_preset })
+export function resolveStyleTone(settings?: Pick<PhotographySettings, 'style_tone'>): FeltStyleTone {
+  return settings?.style_tone === 'gentle-cute' ? 'gentle-cute' : 'realistic'
+}
 export function normalizePhotography(value: unknown, fallback?: PhotographySettings): PhotographySettings {
   const raw = value === undefined ? fallback : value
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return normalizeBase(raw)
@@ -25,9 +48,11 @@ export function normalizePhotography(value: unknown, fallback?: PhotographySetti
     : settings.preserve_background ? 'preserve-original' as const : extPreset ?? settings.photography_preset
   const controls = Array.isArray(input.explicit_controls) ? input.explicit_controls.filter((value): value is 'background' | 'framing' | 'aspect' => value === 'background' || value === 'framing' || value === 'aspect') : []
   const theme = ['minimal','lifestyle','christmas','autumn','study'].includes(String(input.scene_theme)) ? input.scene_theme as FeltScene : undefined
+  const styleTone = isStyleTone(input.style_tone) ? input.style_tone : isStyleTone(fallback?.style_tone) ? fallback.style_tone : undefined
   return { ...settings, photography_preset: preset,
     preserve_background: preset === 'preserve-original',
     ...(controls.length ? { explicit_controls: [...new Set(controls)] } : {}), ...(theme ? { scene_theme: theme } : {}),
+    ...(styleTone ? { style_tone: styleTone } : {}),
     ...(typeof input.custom_background === 'string' ? { custom_background: input.custom_background.trim() } : {}) }
 }
 export function effectivePhotography(settings: PhotographySettings, userText: string): PhotographySettings {
@@ -39,7 +64,7 @@ export function effectivePhotography(settings: PhotographySettings, userText: st
     ...(controls.includes('aspect') ? { aspect_ratio: settings.aspect_ratio } : {}) }
 }
 export function photographyBlock(settings: PhotographySettings, scene: FeltScene, userText: string): string {
-  if (settings.explicit_controls?.includes('background') || settings.photography_preset === 'woodland-moss' || settings.photography_preset === 'hand-held') return photographyBlockV2(settings, scene, userText)
+  if (settings.explicit_controls?.includes('background') || isExtendedScenePreset(settings.photography_preset)) return photographyBlockV2(settings, scene, userText)
   if (settings.photography_preset !== 'custom' || settings.preserve_background) return baseBlock(toBase(settings), scene, userText)
   if (!settings.custom_background?.trim()) throw new Error('选择“其他 / 自定义”后，请填写背景描述')
   return `Use this user-defined photographic environment: ${settings.custom_background.trim()}. Apply it to the scene only; do not redesign the product or add accessories to it. Explicit latest user instructions take precedence over this saved scene. Preserve true product colours, realistic support, coherent contact shadows and spatial scale. Keep the full product and its fine material details in focus, with a naturally softer distant background. Do not add an automatic wooden table, wall or seasonal props unless requested in this description.`

@@ -14,7 +14,7 @@ import { DesignReferences, type ReferenceDraft } from './DesignReferences.tsx'
 import { PhotographyControls } from './PhotographyControls.tsx'
 import { REFERENCE_RESOLUTION_KEY, referenceResolution, referenceResolutions, referenceModelOnly1K, referenceResolutionIssue, type ReferenceResolution } from './reference-resolution.ts'
 import { CURRENT_MATERIAL } from '../etsy/felt/material-v1-0-2.ts'
-import { defaultPhotography, normalizePhotography, type PhotographySettings } from '../etsy/felt/photography-options.ts'
+import { defaultPhotography, feltStyleTones, normalizePhotography, resolveStyleTone, type PhotographySettings } from '../etsy/felt/photography-options.ts'
 import type { CreativeBatchMode } from '../etsy/creative.ts'
 import { BatchModeBar } from './CreativeExtras.tsx'
 import { FinalDesignPanel } from './FinalDesignPanel.tsx'
@@ -48,15 +48,21 @@ import shell from './studio-navigation.module.css'
 
 const blank: ProductFacts = { name: '', type: 'unspecified', requirements: '', materials: '', dimensions: '', packaging: '', processing: '', delivery: '', personalization: '', confirmed: false, authenticityConfirmed: false }
 const FELT_SUITE_SCENES: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'natural-tabletop', label: '木质桌面' },
+  { id: 'natural-tabletop', label: '复古实木桌' },
+  { id: 'whitewashed-wood', label: '浅白做旧木桌' },
+  { id: 'soft-grey-felt', label: '浅灰毛呢纯底' },
+  { id: 'home-lifestyle', label: '柔和窗景' },
   { id: 'white-studio', label: '纯白影棚' },
-  { id: 'home-lifestyle', label: '温暖家居' },
   { id: 'seasonal-lifestyle', label: '节日主题' },
   { id: 'hanging-display', label: '悬挂展示' },
   { id: 'flat-lay', label: '俯拍平铺' },
   { id: 'woodland-moss', label: '森林苔藓' },
   { id: 'hand-held', label: '掌心手持' },
 ]
+function newFeltPhotography(task: CreationTask = 'redesign'): PhotographySettings {
+  const base = defaultPhotography(task, false)
+  return { ...base, subject_height_ratio: task === 'redesign' ? 0.5 : base.subject_height_ratio, style_tone: 'realistic' }
+}
 function feltImageTag(product: EtsyProduct | undefined, img: ProductImage | undefined): string {
   if (!product || !img) return ''
   const model = img.renderSettings?.model ?? img.slotRequest?.model ?? product.request.model
@@ -147,7 +153,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const resolutionIssue = referenceResolutionIssue({ ...activeRequest(), quality: resolution }, props.channels)
   useEffect(() => { try { localStorage.setItem(REFERENCE_RESOLUTION_KEY, resolution) } catch { /* 存储不可用时，本页选择仍生效。 */ } }, [resolution])
   useEffect(() => { if (only1K && resolution !== '1k') setResolution('1k') }, [only1K, resolution])
-  const [photography, setPhotography] = useState<PhotographySettings>(() => { const defaults = defaultPhotography(); try { const size = props.request().size; return { ...defaults, aspect_ratio: size !== 'auto' ? size : defaults.aspect_ratio } } catch { return defaults } })
+  const [photography, setPhotography] = useState<PhotographySettings>(() => { const defaults = newFeltPhotography('redesign'); try { const size = props.request().size; return { ...defaults, aspect_ratio: size !== 'auto' ? size : defaults.aspect_ratio } } catch { return defaults } })
   const photoTouched = useRef(false)
   const generationRequest = (): GenerateRequest => ({ ...roomReqFor('felt'), size: photography.aspect_ratio, photography, materialPreset: CURRENT_MATERIAL })
   const countByMode = useRef<Record<CreativityMode, number>>({ preserve: 1, gentle: 4, balanced: 4, bold: 4 })
@@ -164,7 +170,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const [feltDrag, setFeltDrag] = useState(false)
   const feltDropRef = useRef<((files: File[]) => void) | null>(null)
   const [feltBatchMode, setFeltBatchMode] = useState<CreativeBatchMode>('standard')
-  const [feltSuiteScenes, setFeltSuiteScenes] = useState<string[]>(['natural-tabletop', 'white-studio', 'home-lifestyle', 'seasonal-lifestyle'])
+  const [feltSuiteScenes, setFeltSuiteScenes] = useState<string[]>(['natural-tabletop', 'whitewashed-wood', 'soft-grey-felt', 'home-lifestyle'])
   const feltCurrentChoice = resolveRoomModelChoice('felt', roomModels, hostModelChoice, props.channels).choice
   const [feltCompareA, setFeltCompareA] = useState<{ channelId: string; model: string } | undefined>(() => {
     if (feltCurrentChoice.model) return feltCurrentChoice
@@ -309,7 +315,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
     setReferenceSession(previous => previous + 1)
     currentId.current = next; setId(next); setReferenceDraft(undefined); setError(''); setEditing(false); setInstruction(''); setNotes(''); setTab('titles'); setSaveState('已保存'); requestKey.current = ''
     editor.reset(); const record = products.find(product => product.id === next)
-    setFacts(record ? structuredClone(record.facts) : { ...blank }); setCreativity(creativityMode(record?.creativity)); setTask(record?.creationTask ?? 'redesign'); setCount(Math.min(4, Math.max(1, record?.referencePlan?.plans.length ?? 4))); setCopyTiming(record?.copyTiming ?? (record ? 'all' : 'selected')); setPhotography(normalizePhotography(record?.photography, defaultPhotography(record?.creationTask, !!record))); photoTouched.current = !!record?.photography
+    setFacts(record ? structuredClone(record.facts) : { ...blank }); setCreativity(creativityMode(record?.creativity)); setTask(record?.creationTask ?? 'redesign'); setCount(Math.min(4, Math.max(1, record?.referencePlan?.plans.length ?? 4))); setCopyTiming(record?.copyTiming ?? (record ? 'all' : 'selected')); setPhotography(record ? normalizePhotography(record.photography, defaultPhotography(record.creationTask, true)) : newFeltPhotography('redesign')); photoTouched.current = !!record?.photography
     if (record) setResolution(only1K ? '1k' : referenceResolution(record.images.find(image => image.id === record.selectedImageId)?.renderSettings?.quality ?? record.request.quality))
     try { localStorage.setItem('etsy-reference-current', next || newProjectKey) } catch { /* 项目本身已保存。 */ }
   }
@@ -803,11 +809,29 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
             <small>羊毛毡定制</small>
           </div>
           <div className={css.controls}>
-          <label className={css.taskSingleField} title={creativity === 'preserve' ? preservationTaskHint(task) : creationTasks.find(item => item.value === task)?.hint}>创作任务<select aria-label="创作任务" value={task} onChange={event => { setTask(event.target.value as CreationTask); if (!photoTouched.current) setPhotography(defaultPhotography(event.target.value)); requestKey.current = '' }}>{creationTasks.map(item => <option key={item.value} value={item.value}>{creativity === 'preserve' && item.value === 'redesign' ? '按原款呈现' : item.label}</option>)}</select></label>
+          <label className={css.taskSingleField} title={creativity === 'preserve' ? preservationTaskHint(task) : creationTasks.find(item => item.value === task)?.hint}>创作任务<select aria-label="创作任务" value={task} onChange={event => { const nextTask = event.target.value as CreationTask; setTask(nextTask); if (!photoTouched.current) setPhotography(prev => ({ ...newFeltPhotography(nextTask), style_tone: resolveStyleTone(prev) })); requestKey.current = '' }}>{creationTasks.map(item => <option key={item.value} value={item.value}>{creativity === 'preserve' && item.value === 'redesign' ? '按原款呈现' : item.label}</option>)}</select></label>
           {creativity === 'preserve' || only1K ? <small className={css.taskResolutionHint}>{creativity === 'preserve' ? preservationTaskHint(task) : ''}{only1K ? ' 当前型号仅支持 1K。' : ''}</small> : null}
           {resolutionIssue ? <small className={css.resolutionWarning} role="status">{resolutionIssue}</small> : null}
           <div className={css.creativity}><strong>想改多少？</strong><div className={css.creativityOptions} role="radiogroup" aria-label="改动幅度">{creativityOptions.map(option => <button key={option.value} type="button" role="radio" title={option.detail} aria-checked={creativity === option.value} onClick={() => chooseCreativity(option.value)}>{option.label}</button>)}</div></div>
-          <label>补充想法（可不填）<input aria-label="补充想法（可不填）" value={notes} onChange={event => setNotes(event.target.value)} placeholder={creativity === 'preserve' ? '例如：主体转成针毡，保留现有造型与配件。' : '例如：更可爱一些、圣诞主题、减少复杂配饰'} /></label>
+          <div className={css.creativity}>
+            <div className={css.styleToneHead}>
+              <strong>作品风格</strong>
+              <small>{resolveStyleTone(photography) === 'realistic' ? '自然比例 · 阴天漫射 · 无多余腮红' : '柔和圆润 · 兼容老款人物/Q版'}</small>
+            </div>
+            <div className={css.creativityOptions} role="radiogroup" aria-label="作品风格">
+              {feltStyleTones.map(tone => (
+                <button
+                  key={tone.value}
+                  type="button"
+                  role="radio"
+                  title={tone.hint}
+                  aria-checked={resolveStyleTone(photography) === tone.value}
+                  onClick={() => { setPhotography(prev => ({ ...prev, style_tone: tone.value })); requestKey.current = '' }}
+                >{tone.label}</button>
+              ))}
+            </div>
+          </div>
+          <label>补充想法（可不填）<input aria-label="补充想法（可不填）" value={notes} onChange={event => setNotes(event.target.value)} placeholder={creativity === 'preserve' ? '例如：主体转成针毡，保留现有造型与配件。' : '例如：侧身回眸姿态、原色深灰棕混纺毛色，或保持自然素体不加多余配件'} /></label>
           <PhotographyControls value={photography} onChange={value => { photoTouched.current = true; setPhotography(value); requestKey.current = '' }} />
           </div>
           <div className={css.generateDock}>

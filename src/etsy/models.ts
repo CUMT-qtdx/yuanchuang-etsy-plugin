@@ -5,8 +5,7 @@ import { creativityMode, designChangeAxes, referencePlannerSystem } from './desi
 import { FELT_RULES_VERSION, feltAnalysisInstructions, normalizeFeltProfile, normalizeProfileV2 } from './felt/composer.ts'
 import { STUDIO_MATERIAL_V2, normalizeMaterialPlanV2 } from './felt/material-policy-v2.ts'
 import { CURRENT_MATERIAL } from './felt/material-v1-0-2.ts'
-import { compositionBlock } from './felt/photography-options.ts'
-import { photographyBlock } from './felt/photography-options.ts'
+import { compositionBlock, photographyBlock, photographyBlockV2 } from './felt/photography-options.ts'
 import { copyFactIssue } from './copy-facts.ts'
 import { multiViewReviewInstructions, normalizeViewChecks } from './multi-view/consistency-v1.ts'
 import { materialAnalysisInstructions, materialReviewInstructions, normalizeMaterialAppearance, normalizeMaterialComparison, type MaterialAppearance } from './multi-view/material-lock-v1.ts'
@@ -238,7 +237,7 @@ export function createEtsyModels(complete: (config: PromptModelConfig, options: 
     const references = options?.references.length ? options.references : [{ dataUrl: image, role: 'subject' as const, note: '' }]
     const count = options?.count ?? 4
     const request: ChatOptions = { signal, requireCompletePlan: true, temperature: mode === 'preserve' ? 0.2 : 0.65, maxTokens: count > 4 ? 12000 : count === 4 ? 8000 : 5000,
-      system: referencePlannerSystem(mode, options) + '\n' + feltAnalysisInstructions('planning', options?.visualRuleVersion, options?.materialPreset) + (options?.photography ? `\n摄影与构图设置（不能改头身比例）：${photographyBlock(options.photography, 'minimal', facts.requirements)}\n${compositionBlock(options.photography)}` : ''),
+      system: referencePlannerSystem(mode, options) + '\n' + feltAnalysisInstructions('planning', options?.visualRuleVersion, options?.materialPreset) + (options?.photography ? `\n摄影与构图设置（不能改头身比例）：${(options?.materialPreset === STUDIO_MATERIAL_V2 ? photographyBlockV2 : photographyBlock)(options.photography, 'minimal', facts.requirements)}\n${compositionBlock(options.photography)}` : ''),
       content: [{ type: 'text', text: `商品类别与已确认资料：${JSON.stringify(knownFacts(facts))}；创新程度：${creativity}；${mode === 'preserve' ? '空的额外要求代表保留原款设计，按任务转换材质和摄影，不自动改款。' : '空的额外要求代表自动规划，不要要求员工填写提示词。'}` }, ...references.map(reference => ({ type: 'image_url' as const, image_url: { url: reference.dataUrl } }))],
     }
     const analyze = async (retry = false): Promise<ReferencePlan> => {
