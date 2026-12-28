@@ -58,6 +58,6 @@ export function fixture(root, options = {}) {
       return validateCopy(copyValue(f), f)
     },
   }
-  const workflow = new EtsyWorkflow({ queue, store: new EtsyStore(root), models: () => options.models ?? { vision: modelConfig, copy: modelConfig }, client })
+  const workflow = new EtsyWorkflow({ queue, store: new EtsyStore(root), models: () => options.models ?? { vision: modelConfig, copy: modelConfig }, client, ...(options.redownload ? { redownload: options.redownload } : {}) })
   return { workflow, counts, events, queue, duplicate: task => completionListener(task) }
 }

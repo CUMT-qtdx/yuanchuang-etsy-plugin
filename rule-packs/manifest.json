@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updatedAt": "2026-12-25T00:00:00Z",
+  "updatedAt": "2026-12-28T07:36:00Z",
   "packs": {
     "felt": {
       "schema": 1,
@@ -12,9 +12,9 @@
     "hoop": {
       "schema": 1,
       "workroom": "hoop",
-      "ruleVersion": "hoop_rules_v2",
-      "updatedAt": "2026-12-25T00:00:00Z",
-      "summary": "绣绷内置基准规则（12底布 + 5蝴蝶结压低护环 + 4场景）"
+      "ruleVersion": "hoop_rules_v3",
+      "updatedAt": "2026-12-28T06:30:00Z",
+      "summary": "绣绷内置基准规则 v3（单框 + 多框组合墙面、传几张出几个、有大有小、12款底布混搭）"
     },
     "reorder": {
       "schema": 1,
@@ -33,9 +33,9 @@
     "leather": {
       "schema": 1,
       "workroom": "leather",
-      "ruleVersion": "leather_rules_v1",
-      "updatedAt": "2026-12-25T00:00:00Z",
-      "summary": "皮革雕刻内置基准规则（十字纹同色微凹 + 礼盒自动扶正 + 疯马皮纯激光去烫金）"
+      "ruleVersion": "leather_rules_v2",
+      "updatedAt": "2026-12-28T07:36:00Z",
+      "summary": "皮革雕刻内置基准规则 v2（不限皮具品类 + 激光原色/金箔色/银箔色三工艺 + 仅改雕刻质感锁景与3档立体感）"
     }
   }
 }

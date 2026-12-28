@@ -23,6 +23,8 @@
  * every recorded string passes through redaction.
  */
 
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
 import type { DiagnosticEntry, DiagnosticPhase } from './protocol.ts'
 
 export type { DiagnosticEntry, DiagnosticPhase }
@@ -100,6 +102,74 @@ export function bodyByteLength(body: unknown): number | undefined {
 class DiagnosticStore {
   private entries: DiagnosticEntry[] = []
   private sequence = 0
+  private persistPath?: string
+  private flushTimer?: ReturnType<typeof setTimeout>
+
+  /** 配置本机脱敏持久化路径（启动时回读历史记录，写入前全部经过脱敏）。 */
+  configurePersistence(filePath?: string): void {
+    const normalized = filePath?.trim() || undefined
+    if (this.persistPath === normalized) return
+    this.persistPath = normalized
+    clearTimeout(this.flushTimer)
+    this.flushTimer = undefined
+    if (!normalized) return
+    try {
+      const raw = readFileSync(normalized, 'utf8')
+      const parsed: unknown = JSON.parse(raw)
+      if (!Array.isArray(parsed)) return
+      const loaded: DiagnosticEntry[] = []
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue
+        const row = item as Record<string, unknown>
+        if (typeof row.id !== 'string' || typeof row.message !== 'string' || typeof row.url !== 'string') continue
+        loaded.push({
+          ...(row as unknown as DiagnosticEntry),
+          message: redactDiagnosticText(String(row.message)),
+          ...typeof row.bodyExcerpt === 'string' ? { bodyExcerpt: redactDiagnosticText(row.bodyExcerpt) } : {},
+          ...typeof row.requestExcerpt === 'string' ? { requestExcerpt: redactDiagnosticText(row.requestExcerpt) } : {},
+        })
+        if (loaded.length >= DIAGNOSTIC_MAX) break
+      }
+      if (loaded.length > 0) {
+        const seen = new Set(this.entries.map(e => e.id))
+        for (const item of loaded) {
+          if (!seen.has(item.id)) {
+            this.entries.push(item)
+            seen.add(item.id)
+          }
+        }
+        this.entries.sort((a, b) => (b.at ?? 0) - (a.at ?? 0))
+        if (this.entries.length > DIAGNOSTIC_MAX) this.entries.length = DIAGNOSTIC_MAX
+      }
+    } catch {
+      // 首次启动文件不存在或磁盘临时不可读时静默忽略，绝不影响生图。
+    }
+  }
+
+  private schedulePersist(): void {
+    const target = this.persistPath
+    if (!target) return
+    if (this.flushTimer) return
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = undefined
+      this.flushSync()
+    }, 300)
+    this.flushTimer.unref?.()
+  }
+
+  /** 立即原子落盘（用于清空或测试校验）。 */
+  flushSync(): void {
+    const target = this.persistPath
+    if (!target) return
+    try {
+      mkdirSync(path.dirname(target), { recursive: true })
+      const tmp = `${target}.${process.pid}.tmp`
+      writeFileSync(tmp, JSON.stringify(this.entries, null, 2), 'utf8')
+      renameSync(tmp, target)
+    } catch {
+      // 磁盘写保护等异常不能影响主流程。
+    }
+  }
 
   /** Record one attempt and return the stored entry. */
   record(input: DiagnosticInput): DiagnosticEntry {
@@ -117,6 +187,7 @@ class DiagnosticStore {
     // Newest first: the panel reads top-down and the newest failure matters most.
     this.entries.unshift(entry)
     if (this.entries.length > DIAGNOSTIC_MAX) this.entries.length = DIAGNOSTIC_MAX
+    this.schedulePersist()
     return entry
   }
 
@@ -127,10 +198,23 @@ class DiagnosticStore {
   /** Drop everything; the panel's Clear action. */
   clear(): void {
     this.entries = []
+    clearTimeout(this.flushTimer)
+    this.flushTimer = undefined
+    this.flushSync()
   }
 }
 
 const store = new DiagnosticStore()
+
+/** 绑定本机脱敏诊断日志落盘路径（传 undefined 关闭持久化）。 */
+export function configureDiagnosticsPersistence(filePath?: string): void {
+  store.configurePersistence(filePath)
+}
+
+/** 立即将当前内存诊断日志同步落盘。 */
+export function flushDiagnosticsPersistence(): void {
+  store.flushSync()
+}
 
 /** Record one upstream attempt. */
 export function recordDiagnostic(input: DiagnosticInput): DiagnosticEntry {

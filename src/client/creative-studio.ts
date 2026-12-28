@@ -59,6 +59,7 @@ export interface StudioProgressSnapshot {
 }
 export interface ReorderBatchSlotRecord {
   index: number
+  imageId?: string
   fileName: string
   engine: 'local-grid' | 'local-rows' | 'ai'
   subject?: string
@@ -68,6 +69,7 @@ export interface ReorderBatchSlotRecord {
   phase?: GenerationStage
   startedAt?: number
   queuePosition?: number
+  redownloadAvailable?: boolean
   url?: string
   model?: string
   quality?: string
@@ -80,6 +82,7 @@ export interface StudioImageSlot {
   url?: string
   label?: string
   status: StageStatus
+  redownloadAvailable?: boolean
   model?: string
   quality?: string
   durationMs?: number
@@ -115,6 +118,7 @@ interface StudioProps<Input> {
   history: StudioRecord[]
   generate: (input: Input) => Promise<StudioRecord>
   retrySlot?: (id: string, imageId: string) => Promise<StudioRecord>
+  redownloadSlot?: (id: string, imageId: string) => Promise<StudioRecord>
   generateListing?: (id: string, imageId?: string) => Promise<StudioRecord>
   download: (url: string, name: string) => Promise<void>
   downloadBatch?: (items: Array<{ url: string; name: string }>) => Promise<void>
@@ -157,6 +161,7 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
       url: file ? studioAsset(product.id, file) : undefined,
       label: item.slotLabel,
       status: item.generation.status,
+      redownloadAvailable: item.generation.redownloadAvailable === true,
       model: item.renderSettings?.model ?? item.slotRequest?.model ?? product.request.model,
       quality: item.renderSettings?.quality ?? item.slotRequest?.quality ?? product.request.quality,
       durationMs,
@@ -218,6 +223,7 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
       const durationMs = started && finished && finished >= started ? finished - started : undefined
       return {
         index: i,
+        imageId: img?.id,
         fileName: slot.fileName,
         engine: slot.engine,
         subject: ref(i),
@@ -227,6 +233,7 @@ export function studioRecord(product: EtsyProduct): StudioRecord {
         phase: img?.generation.phase,
         startedAt: img?.generation.startedAt,
         queuePosition: img?.generation.queuePosition,
+        redownloadAvailable: img?.generation.redownloadAvailable === true,
         url: file ? studioAsset(product.id, file) : undefined,
         model: slot.engine === 'ai' ? (img?.renderSettings?.model ?? img?.slotRequest?.model ?? product.request.model) : undefined,
         quality: slot.engine === 'ai' ? (img?.renderSettings?.quality ?? img?.slotRequest?.quality ?? product.request.quality) : undefined,
@@ -391,6 +398,13 @@ export function useCreativeStudio<K extends CreativeKind>(
     return record
   }
 
+  const redownloadSlot = async (id: string, imageId: string): Promise<StudioRecord> => {
+    const product = await etsyCall<EtsyProduct>('redownload', { id, imageId })
+    const record = studioRecord(withLocalName(product))
+    accept(record)
+    return record
+  }
+
   const generateListing = async (id: string, imageId?: string): Promise<StudioRecord> => {
     const product = await etsyCall<EtsyProduct>('creative-listing', { id, ...(imageId ? { imageId } : {}) })
     const record = studioRecord(withLocalName(product))
@@ -445,6 +459,6 @@ export function useCreativeStudio<K extends CreativeKind>(
     active, change, rename, groups, nameNotice, createGroup, renameGroup, deleteGroup, moveGroup,
     busy: blocked || submitting,
     runningCount: history.filter(item => item.pending).length,
-    history, download, downloadBatch, generate, retrySlot, generateListing, regenerateSlot, warning,
+    history, download, downloadBatch, generate, retrySlot, redownloadSlot, generateListing, regenerateSlot, warning,
   }
 }

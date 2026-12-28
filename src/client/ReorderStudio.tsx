@@ -42,6 +42,7 @@ interface BatchResult {
 interface BatchItem {
   id: string
   recordId?: string
+  imageId?: string
   slotIndex?: number
   sheet: ReorderSheet
   mode: EngineMode
@@ -52,6 +53,7 @@ interface BatchItem {
   livePhase?: GenerationStage
   liveStartedAt?: number
   liveQueuePosition?: number
+  redownloadAvailable?: boolean
   usedLayouts: CoverShape[]
   result?: BatchResult
   variants?: BatchResult[]
@@ -280,11 +282,13 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             return {
               ...item,
               recordId: liveHistoryRecord.id,
+              imageId: slot.imageId ?? item.imageId,
               slotIndex: idx,
               status: 'done' as const,
               activeLayout: undefined,
               livePhase: 'completed' as const,
               liveQueuePosition: undefined,
+              redownloadAvailable: false,
               usedLayouts: used,
               result: slotToResult(liveHistoryRecord.id, slot),
               variants: undefined,
@@ -293,16 +297,20 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             }
           }
           if (slot.status === 'failed' || slot.status === 'cancelled' || slot.status === 'unknown') {
-            if (item.status === 'error' && item.error === (slot.error || '这张图片重排未成功')) return item
+            const nextErr = slot.error || '这张图片重排未成功'
+            const nextRedownload = slot.redownloadAvailable === true
+            if (item.status === 'error' && item.error === nextErr && Boolean(item.redownloadAvailable) === nextRedownload && item.imageId === (slot.imageId ?? item.imageId)) return item
             changed = true
             return {
               ...item,
               recordId: liveHistoryRecord.id,
+              imageId: slot.imageId ?? item.imageId,
               slotIndex: idx,
               status: 'error' as const,
               activeLayout: undefined,
               liveQueuePosition: undefined,
-              error: slot.error || '这张图片重排未成功',
+              redownloadAvailable: nextRedownload,
+              error: nextErr,
             }
           }
           if (slot.status === 'queued' || slot.status === 'running') {
@@ -321,11 +329,13 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             return {
               ...item,
               recordId: liveHistoryRecord.id,
+              imageId: slot.imageId ?? item.imageId,
               slotIndex: idx,
               status: 'running' as const,
               livePhase: nextPhase,
               liveStartedAt: slot.startedAt,
               liveQueuePosition: nextQueuePos,
+              redownloadAvailable: false,
             }
           }
           return item
@@ -421,6 +431,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
           restored.push({
             id: makeId(),
             recordId: record.id,
+            imageId: slot.imageId,
             slotIndex: idx,
             sheet,
             mode: slot.engine,
@@ -431,6 +442,7 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             livePhase: isPendingSlot ? (slot.phase ?? (slot.status === 'queued' ? 'queued' : 'generating')) : undefined,
             liveStartedAt: slot.startedAt,
             liveQueuePosition: isPendingSlot ? slot.queuePosition : undefined,
+            redownloadAvailable: !isPendingSlot && !res && slot.redownloadAvailable === true,
             usedLayouts: coverLayout && coverLayout !== 'auto' ? [coverLayout] : [],
             result: res,
             runNonce: 0,
@@ -908,7 +920,8 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
             }
           }
           return {
-            ...cur, recordId: record.id, slotIndex: idx, activeLayout: undefined, liveQueuePosition: undefined,
+            ...cur, recordId: record.id, imageId: slot.imageId ?? cur.imageId, slotIndex: idx, activeLayout: undefined, liveQueuePosition: undefined,
+            redownloadAvailable: slot.redownloadAvailable === true,
             status: 'error', error: slot.error || record.error || '这张图片重排未成功',
           }
         }))
@@ -1377,6 +1390,29 @@ export function ReorderStudio(props: ReorderStudioProps): React.JSX.Element {
                   ) : item.status === 'error' ? (
                     <div className={css.wait} role="alert">
                       <p className={css.error}>{item.error || '这张图片重排未成功'}</p>
+                      {item.redownloadAvailable && item.recordId && item.imageId && props.redownloadSlot ? (
+                        <button
+                          type="button"
+                          className={css.primary}
+                          data-redownload-reorder={item.imageId}
+                          disabled={locked}
+                          onClick={() => {
+                            const recId = item.recordId!, imgId = item.imageId!
+                            patchItem(item.id, cur => ({ ...cur, status: 'running', livePhase: 'fetching', error: undefined }))
+                            void props.redownloadSlot!(recId, imgId).then(updated => {
+                              const slot = updated.reorderBatch?.[item.slotIndex ?? 0] ?? updated.slots.find(s => s.id === imgId)
+                              const res = slot && 'engine' in slot ? slotToResult(updated.id, slot) : (slot?.url ? { url: slot.url, engine: 'ai' as const, recordId: updated.id, metadata: slot.metadata, blobUrl: false } : undefined)
+                              patchItem(item.id, cur => res
+                                ? { ...cur, status: 'done', livePhase: 'completed', result: res, redownloadAvailable: false, error: undefined }
+                                : { ...cur, status: 'error', redownloadAvailable: slot?.redownloadAvailable === true, error: slot?.error || updated.error || '原图重新下载未成功' })
+                            }).catch(caught => {
+                              patchItem(item.id, cur => ({ ...cur, status: 'error', error: message(caught) }))
+                            })
+                          }}
+                        >
+                          <Download size={13}/>免费重下原图（不扣费）
+                        </button>
+                      ) : null}
                       <button type="button" className={css.ghostBtn} disabled={locked} onClick={() => { void processSingle(item.id) }}>
                         <RotateCcw size={13}/>重试这张
                       </button>

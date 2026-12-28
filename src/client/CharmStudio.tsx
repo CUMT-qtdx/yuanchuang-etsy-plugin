@@ -105,6 +105,7 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
     return flat.find(item => !(item.channelId === a?.channelId && item.model === a?.model)) ?? flat[1] ?? flat[0]
   })
   const [retryingId, setRetryingId] = useState('')
+  const [redownloadingId, setRedownloadingId] = useState('')
   const [listingBusy, setListingBusy] = useState(false)
   const [listingError, setListingError] = useState('')
 
@@ -316,11 +317,19 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
   }
 
   const handleRetrySlot = async (imageId: string): Promise<void> => {
-    if (!record || !props.retrySlot || retryingId) return
+    if (!record || !props.retrySlot || retryingId || redownloadingId) return
     setRetryingId(imageId); setError('')
     try { setFinished(await props.retrySlot(record.id, imageId)) }
     catch (caught) { setError(failure(caught)) }
     finally { setRetryingId('') }
+  }
+
+  const handleRedownloadSlot = async (imageId: string): Promise<void> => {
+    if (!record || !props.redownloadSlot || retryingId || redownloadingId) return
+    setRedownloadingId(imageId); setError('')
+    try { setFinished(await props.redownloadSlot(record.id, imageId)) }
+    catch (caught) { setError(failure(caught)) }
+    finally { setRedownloadingId('') }
   }
 
   const handleGenerateListing = async (): Promise<void> => {
@@ -496,7 +505,9 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
               itemNoun="挂饰"
               onSelect={i => { setCompareBefore(false); setIndex(i) }}
               onRetrySlot={props.retrySlot ? id => { void handleRetrySlot(id) } : undefined}
+              onRedownloadSlot={props.redownloadSlot ? id => { void handleRedownloadSlot(id) } : undefined}
               retryingId={retryingId}
+              redownloadingId={redownloadingId}
               metaExtra={
                 <>
                   {pic ? <small title={metadataHint(pic.metadata)}>{metadataLabel(pic.metadata)}</small> : null}

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Bookmark, Check, Copy, FileText, LoaderCircle, RefreshCw, Sparkles, Star, X } from 'lucide-react'
+import { Bookmark, Check, Copy, Download, FileText, LoaderCircle, RefreshCw, Sparkles, Star, X } from 'lucide-react'
 import type { ChannelConfig } from '../protocol.ts'
 import type { CreativeBatchMode } from '../etsy/creative.ts'
 import type { EtsyCopy } from '../etsy/types.ts'
@@ -42,6 +42,15 @@ export function StudioFavoriteBar(props: {
     setItems(next)
     setSavingSlot('')
     setDraftLabel('')
+  }
+
+  if (items.length === 0 && savableSlots.length === 0 && !savingSlot) {
+    return (
+      <div className={css.favEmptyLine} data-studio-favorites={props.scope}>
+        <Bookmark size={11} />
+        <span>常用素材：上传图片后可收藏一键复用</span>
+      </div>
+    )
   }
 
   return (
@@ -140,7 +149,7 @@ export function BatchModeBar(props: {
 
   const tabs: Array<{ id: CreativeBatchMode; label: string; title: string }> = [
     { id: 'standard', label: '常规 1~4张', title: '同一套参数生成 1 至 4 张' },
-    { id: 'suite', label: '4场景套图', title: '勾选 2～4 个拍摄场景一次并发出齐套图' },
+    ...(props.suiteOptions?.length ? [{ id: 'suite' as const, label: '4场景套图', title: '勾选 2～4 个拍摄场景一次并发出齐套图' }] : []),
     ...(props.allowMultiColor ? [{ id: 'multi-color-sku' as const, label: '多色SKU', title: '勾选 2~4 个皮色一次并发出齐多色单品图' }] : []),
     ...(hasCompareChoices ? [{ id: 'ab-compare' as const, label: '双模型对比', title: '自选模型 A 与模型 B，同提示词同时并发对比' }] : []),
   ]
@@ -276,7 +285,9 @@ export function CreativeSlotStrip(props: {
   selectedSlotIndex: number
   onSelect: (index: number) => void
   onRetrySlot?: (imageId: string) => void
+  onRedownloadSlot?: (imageId: string) => void
   retryingId?: string
+  redownloadingId?: string
   itemNoun?: string
   metaExtra?: React.ReactNode
 }): React.JSX.Element {
@@ -289,6 +300,7 @@ export function CreativeSlotStrip(props: {
         {props.slots.map((slot, i) => {
           const isFailed = slot.status === 'failed' || slot.status === 'cancelled' || slot.status === 'unknown'
           const isRunning = slot.status === 'queued' || slot.status === 'running'
+          const busySlot = props.retryingId === slot.id || props.redownloadingId === slot.id
           return (
             <div key={slot.id} className={css.slotThumbWrap} data-slot-status={slot.status}>
               <button
@@ -309,12 +321,24 @@ export function CreativeSlotStrip(props: {
                 )}
                 {slot.label ? <em className={css.slotTag}>{slot.label}</em> : null}
               </button>
+              {isFailed && slot.redownloadAvailable && props.onRedownloadSlot ? (
+                <button
+                  type="button"
+                  className={css.slotRedownloadMini}
+                  data-redownload-slot={slot.id}
+                  disabled={busySlot}
+                  title="模型已出图，仅重拉原图链接（不重复扣费）"
+                  onClick={() => props.onRedownloadSlot?.(slot.id)}
+                >
+                  <Download size={10} />{props.redownloadingId === slot.id ? '重下中' : '免费重下'}
+                </button>
+              ) : null}
               {isFailed && props.onRetrySlot ? (
                 <button
                   type="button"
                   className={css.slotRetryMini}
                   data-retry-slot={slot.id}
-                  disabled={props.retryingId === slot.id}
+                  disabled={busySlot}
                   title={slot.error || '仅重试这张失败图片'}
                   onClick={() => props.onRetrySlot?.(slot.id)}
                 >

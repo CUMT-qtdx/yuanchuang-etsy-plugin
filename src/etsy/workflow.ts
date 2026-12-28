@@ -1,6 +1,8 @@
 import { compositionTarget } from './felt/photography-contract.ts'
 import { createCompositionGuide } from './felt/composition-guide.ts'
 import { randomUUID } from 'node:crypto'
+import { redownloadResultImage } from '../engine.ts'
+import { clearRecoverableDownload, clearRecoverableDownloadsByPrefix, getRecoverableDownload, hasRecoverableDownload, rememberRecoverableDownload, takeRecoverableDownload, type RecoverableDownloadEntry } from '../result-download.ts'
 import type { GenerationTask, GenerateRequest, GeneratedImage } from '../protocol.ts'
 import type { GenerationTaskQueue } from '../task-queue.ts'
 import type { PromptModelConfig } from '../prompt-enhancer.ts'
@@ -32,6 +34,7 @@ export interface WorkflowDeps {
   enabled?: () => boolean
   cleanupProject?: (id: string) => Promise<void>
   imageModel?: (request: GenerateRequest) => { model: string; subscription?: string }
+  redownload?: (entry: RecoverableDownloadEntry, signal?: AbortSignal) => Promise<GeneratedImage>
 }
 export class EtsyWorkflow {
   readonly store: EtsyStore
@@ -138,6 +141,11 @@ export class EtsyWorkflow {
       } else {
         delete image.generation.queuePosition
       }
+      if (image.generation.status === 'failed' && hasRecoverableDownload(`product:${product.id}:${image.id}`)) {
+        image.generation.redownloadAvailable = true
+      } else {
+        delete image.generation.redownloadAvailable
+      }
     }
     return clone
   }
@@ -173,6 +181,7 @@ export class EtsyWorkflow {
       const stages = productStages(product)
       if (stages.some(stage => stage && ['queued', 'running'].includes(stage.status)) || product.calls.some(call => this.controllers.has(call.id))) throw new Error('本组任务尚未结束，请先停止任务，稍候再删除')
       this.deps.queue.removeProject(id)
+      clearRecoverableDownloadsByPrefix(`product:${id}:`)
       await this.deps.cleanupProject?.(id)
       await this.store.remove(id)
       this.products = this.products.filter(product => product.id !== id)
@@ -521,10 +530,19 @@ export class EtsyWorkflow {
       if (task.status !== 'completed' || !task.result?.images.length) {
         item.generation.status = task.status === 'cancelled' ? 'cancelled' : 'failed'
         item.generation.error = task.error ?? '生成没有返回图片'
+        item.generation.finishedAt = Date.now()
         item.quality.status = 'skipped'
         if (item.copyStage) item.copyStage.status = 'skipped'
         call.status = item.generation.status; call.error = item.generation.error
+        const staged = takeRecoverableDownload(`task:${task.id}`)
+        if (staged && item.generation.status === 'failed') {
+          rememberRecoverableDownload(`product:${product.id}:${item.id}`, staged)
+        } else {
+          clearRecoverableDownload(`product:${product.id}:${item.id}`)
+        }
       } else {
+        clearRecoverableDownload(`task:${task.id}`)
+        clearRecoverableDownload(`product:${product.id}:${item.id}`)
         try {
           const outputs = task.result.images
           for (let index = 0; index < outputs.length; index++) {
@@ -885,6 +903,7 @@ export class EtsyWorkflow {
       if (product.calls.length + 1 > product.options.maxCalls) {
         product.options.maxCalls = product.calls.length + 1
       }
+      clearRecoverableDownload(`product:${product.id}:${item.id}`)
       item.files = []
       item.metadata = undefined
       item.taskId = undefined
@@ -912,6 +931,7 @@ export class EtsyWorkflow {
       if (product.calls.length + 1 > product.options.maxCalls) {
         product.options.maxCalls = product.calls.length + 1
       }
+      clearRecoverableDownload(`product:${product.id}:${item.id}`)
       item.files = []
       item.metadata = undefined
       item.taskId = undefined
@@ -926,6 +946,84 @@ export class EtsyWorkflow {
       await this.store.save(product)
       return this.withLiveQueueMeta(product)
     })
+  }
+  /** 免费重下原图（0 扣费）：用上次上游已返回但拉取失败的图片链接重新下载并清理元数据，绝不重发付费生图。 */
+  async redownloadImage(id: string, imageId: string): Promise<EtsyProduct> {
+    const key = `product:${id}:${imageId}`
+    const prep = await this.tx(async () => {
+      if (this.disposed) throw new Error('商品工作流已关闭')
+      if (this.deps.enabled?.() === false) throw new Error('生图插件已停用，请先在设置中启用')
+      const product = this.find(id)
+      const item = product.images.find(row => row.id === imageId)
+      if (!item) throw new Error('找不到对应的图片记录')
+      if (['queued', 'running'].includes(item.generation.status)) throw new Error('这张图片正在处理中，请稍候')
+      if (item.generation.status === 'completed' && item.files.length > 0) return { done: this.withLiveQueueMeta(product) }
+      const entry = getRecoverableDownload(key)
+      if (!entry) throw new Error('上次原图链接已过期或已清理，请点击「重试这张图」重新生成')
+      product.cancelled = false
+      item.generation.status = 'running'
+      item.generation.phase = 'fetching'
+      delete item.generation.error
+      await this.store.save(product)
+      return { entry }
+    })
+    if ('done' in prep && prep.done) return prep.done
+    const entry = prep.entry!
+    try {
+      const downloaded = await (this.deps.redownload ?? redownloadResultImage)(entry)
+      const prepared = downloaded.metadata ? downloaded : (await prepareGeneratedImage(downloaded)).image
+      return await this.tx(async () => {
+        const product = this.find(id)
+        const item = product.images.find(row => row.id === imageId)
+        if (!item) throw new Error('找不到对应的图片记录')
+        item.files = [await this.store.saveImage(product.id, prepared)]
+        item.metadata = prepared.metadata
+        item.generation.status = 'completed'
+        item.generation.phase = 'completed'
+        item.generation.finishedAt = Date.now()
+        delete item.generation.error
+        clearRecoverableDownload(key)
+        const call = product.calls.findLast(row => row.stage === 'generation' && row.target === item.id)
+        if (call) {
+          call.status = 'completed'
+          delete call.error
+          call.finishedAt = Date.now()
+        }
+        if (item.kind !== 'view' && !product.selectedImageId) {
+          product.selectedImageId = item.id
+          product.selectionRevision = 1
+        }
+        if (product.copyMode === 'per-image' && !product.creative) {
+          item.copyStage ??= product.copyTiming === 'selected' || item.kind === 'view' ? { status: 'skipped', attempts: 0 } : emptyStage()
+          item.copyFactsRevision = product.factsRevision ?? 1
+        }
+        await this.store.save(product)
+        this.schedule(product)
+        return this.withLiveQueueMeta(product)
+      })
+    } catch (error) {
+      const message = this.safeError(error)
+      return await this.tx(async () => {
+        const product = this.find(id)
+        const item = product.images.find(row => row.id === imageId)
+        if (item) {
+          item.generation.status = 'failed'
+          item.generation.phase = 'fetching'
+          item.generation.finishedAt = Date.now()
+          item.generation.error = message
+          // 链接明确返回 404/410 说明图床已过期删除，移除重下句柄避免无效反复点击。
+          if (/HTTP (?:404|410)/.test(message)) clearRecoverableDownload(key)
+        }
+        const call = product.calls.findLast(row => row.stage === 'generation' && row.target === imageId)
+        if (call) {
+          call.status = 'failed'
+          call.error = message
+          call.finishedAt = Date.now()
+        }
+        await this.store.save(product)
+        return this.withLiveQueueMeta(product)
+      })
+    }
   }
   /** 按需为绣绷 / 挂饰 / 皮革的指定成品图生成 Etsy 英文标题、中文译名与 13 个 SEO 标签（绝不自动扣费）。 */
   async generateCreativeListing(id: string, imageId?: string): Promise<EtsyProduct> {
@@ -1402,6 +1500,7 @@ export class EtsyWorkflow {
           ...(source ? { mode: 'edit', image: source, images: parent ? references : references.slice(1) } : {}),
           prompt: image.editInstruction ? refinementPrompt(image.editInstruction, product.creativity === 'preserve') : plan && product.referencePlan ? referenceGenerationPrompt(product.referencePlan, plan, creativityMode(product.creativity), product.facts.requirements, CURRENT_MATERIAL) : product.request.prompt }
         product.cancelled = false
+        clearRecoverableDownload(`product:${product.id}:${image.id}`)
         image.generation = { status: 'queued', attempts: image.generation.attempts }
         image.quality = { status: 'queued', attempts: image.quality.attempts }
         if (product.copyMode === 'per-image') { image.copyStage = { status: product.copyTiming === 'selected' ? 'skipped' : 'queued', attempts: image.copyStage?.attempts ?? 0 }; image.copyFactsRevision = product.factsRevision ?? 1 }

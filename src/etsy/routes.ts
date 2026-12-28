@@ -82,6 +82,7 @@ export function makeEtsyRoutes(deps: {
     action('list', async () => workflow.list('products')),
     action('creative-start', async body => workflow.start(creativeStart(body, deps.normalize))),
     action('creative-retry-slot', async body => workflow.retryCreativeSlot(String(body.id ?? ''), String(body.imageId ?? ''))),
+    action('redownload', async body => workflow.redownloadImage(String(body.id ?? ''), String(body.imageId ?? ''))),
     action('creative-listing', async body => workflow.generateCreativeListing(String(body.id ?? ''), typeof body.imageId === 'string' ? body.imageId : undefined)),
     action('rule-packs-status', async () => listRulePackStatuses()),
     action('rule-packs-check', async () => syncRemoteRulePacks()),

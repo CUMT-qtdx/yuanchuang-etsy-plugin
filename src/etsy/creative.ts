@@ -2,8 +2,8 @@ import { detectImageMime } from '../image-format.ts'
 import type { GenerateRequest } from '../protocol.ts'
 import { applyRulePackAppendix } from '../studios/rule-packs.ts'
 import { charmPrompt, charmRevisePrompt, charmScenes, charmTitle, normalizeCharmSettings, type CharmSettings } from './charm/options.ts'
-import { hoopPrompt, hoopRevisePrompt, hoopScenes, hoopTitle, normalizeHoopSettings, type HoopSettings } from './hoop/options.ts'
-import { leatherColors, leatherPrompt, leatherRevisePrompt, leatherScenes, leatherTitle, normalizeLeatherSettings, type LeatherSettings } from './leather/options.ts'
+import { hoopPrompt, hoopRevisePrompt, hoopScenesForDisplay, hoopTitle, normalizeHoopSettings, type HoopSettings } from './hoop/options.ts'
+import { leatherColors, leatherPrompt, leatherRevisePrompt, leatherScenesFor, leatherTitle, normalizeLeatherSettings, type LeatherSettings } from './leather/options.ts'
 import { isCover, layoutLabels, type ReorderOptions } from './reorder/layout.ts'
 import { reorderOptions, reorderPrompt } from './reorder/prompt.ts'
 import type { CreativeSlotSpec, ProductStart } from './types.ts'
@@ -81,10 +81,11 @@ export function creativeStart(body: Record<string, unknown>, normalize: (request
       size = '1:1'
       count = 1
     } else if (batchMode === 'suite') {
+      const allowedHoopScenes = hoopScenesForDisplay(settings.display)
       const picked = (requestedSuiteScenes.length
-        ? requestedSuiteScenes.map(id => hoopScenes.find(sc => sc.id === id)).filter((sc): sc is typeof hoopScenes[number] => !!sc)
-        : hoopScenes.slice(0, 4))
-      if (picked.length < 2) throw new Error('场景套图请至少勾选 2 个拍摄背景（最多 4 个）')
+        ? requestedSuiteScenes.map(id => allowedHoopScenes.find(sc => sc.id === id)).filter((sc): sc is typeof allowedHoopScenes[number] => !!sc)
+        : allowedHoopScenes.slice(0, 4))
+      if (picked.length < 2) throw new Error('场景套图请至少勾选 2 个当前模式可用的拍摄背景（最多 4 个）')
       job = { kind: 'hoop', settings: { ...settings, count: picked.length }, hasSubject: !!subject, hasCraft: !!craft, batchMode }
       pendingSlots = picked.map(sc => {
         const next = { ...settings, scene: sc.id, count: 1 }
@@ -149,36 +150,46 @@ export function creativeStart(body: Record<string, unknown>, normalize: (request
       count = 1
     } else {
       if (settings.mode === 'redesign' && !subject) throw new Error('参考图改款模式请先上传一张参考图')
-      if (batchMode === 'suite') {
+      if (settings.mode === 'texture_only' && !subject) throw new Error('「仅改雕刻质感」模式请先上传一张待精修原图')
+      if (settings.mode === 'blank' && settings.product === 'any_leather' && !subject && !settings.notes.trim()) {
+        throw new Error('「不限款·随原图」请先上传皮具实物图，或在补充要求里写明产品类型（如洗漱包/钥匙扣/钱包）')
+      }
+      const effectiveBatchMode: CreativeBatchMode = settings.mode === 'texture_only' && (batchMode === 'suite' || batchMode === 'multi-color-sku')
+        ? 'standard'
+        : batchMode
+      if (effectiveBatchMode === 'suite') {
+        const allowedLeatherScenes = leatherScenesFor(settings.product, settings.display)
         const suiteSpecs: Array<{ label: string; patch: Partial<LeatherSettings> }> = requestedSuiteScenes.length
           ? requestedSuiteScenes
-            .map(sid => leatherScenes.find(item => item.id === sid))
-            .filter((sc): sc is typeof leatherScenes[number] => !!sc)
+            .map(sid => allowedLeatherScenes.find(item => item.id === sid))
+            .filter((sc): sc is typeof allowedLeatherScenes[number] => !!sc)
             .map(sc => ({ label: sc.label, patch: { scene: sc.id, display: settings.display } }))
-          : settings.product === 'travel_set'
-            ? [
-              { label: '浅橡木礼盒拍', patch: { scene: 'oak_giftbox', display: 'single' } },
-              { label: '暖米石材台面', patch: { scene: 'warm_stone', display: 'single' } },
-              { label: '极简暖白棚拍', patch: { scene: 'clean_studio', display: 'single' } },
-              { label: '复古实木桌面', patch: { scene: 'rustic_wood', display: 'single' } },
-            ]
-            : [
-              { label: '复古实木桌面', patch: { scene: 'rustic_wood', display: 'single' } },
-              { label: '暖米石材台面', patch: { scene: 'warm_stone', display: 'single' } },
-              { label: '复古皮箱挂拍', patch: { scene: 'suitcase', display: 'single' } },
-              { label: '复古地图平铺', patch: { scene: 'flat_map', display: 'single' } },
-            ]
-        if (suiteSpecs.length < 2) throw new Error('场景套图请至少勾选 2 个拍摄背景（最多 4 个）')
+          : settings.display === 'multi_color'
+            ? allowedLeatherScenes.slice(0, 4).map(sc => ({ label: sc.label, patch: { scene: sc.id, display: 'multi_color' as const } }))
+            : settings.product === 'travel_set'
+              ? [
+                { label: '浅橡木礼盒拍', patch: { scene: 'oak_giftbox', display: 'single' } },
+                { label: '暖米石材台面', patch: { scene: 'warm_stone', display: 'single' } },
+                { label: '极简暖白棚拍', patch: { scene: 'clean_studio', display: 'single' } },
+                { label: '复古实木桌面', patch: { scene: 'rustic_wood', display: 'single' } },
+              ]
+              : [
+                { label: '复古实木桌面', patch: { scene: 'rustic_wood', display: 'single' } },
+                { label: '暖米石材台面', patch: { scene: 'warm_stone', display: 'single' } },
+                { label: '复古皮箱挂拍', patch: { scene: 'suitcase', display: 'single' } },
+                { label: '复古地图平铺', patch: { scene: 'flat_map', display: 'single' } },
+              ]
+        if (suiteSpecs.length < 2) throw new Error('场景套图请至少勾选 2 个当前模式可用的拍摄背景（最多 4 个）')
         job = { kind: 'leather', settings: { ...settings, count: suiteSpecs.length }, hasBase: !!subject, hasPattern: !!craft, batchMode }
         pendingSlots = suiteSpecs.map(spec => {
           const next = normalizeLeatherSettings({ ...settings, ...spec.patch, count: 1 })
           return { label: spec.label, prompt: applyRulePackAppendix('leather', leatherPrompt(next, { hasBase: !!subject, hasPattern: !!craft }), next.scene) }
         })
         prompt = pendingSlots[0].prompt
-        name = `${leatherTitle({ ...settings, display: 'single' })} · ${suiteSpecs.length}场景套图`
+        name = `${leatherTitle(settings)} · ${suiteSpecs.length}场景套图`
         size = settings.ratio
         count = pendingSlots.length
-      } else if (batchMode === 'multi-color-sku') {
+      } else if (effectiveBatchMode === 'multi-color-sku') {
         const rawColors = Array.isArray(body.skuColors) ? body.skuColors.filter((c): c is string => typeof c === 'string') : []
         const validColors = [...new Set(rawColors)]
           .map(id => leatherColors.find(c => c.id === id && c.id !== 'keep'))
@@ -197,11 +208,11 @@ export function creativeStart(body: Record<string, unknown>, normalize: (request
       } else {
         const requested = (body.settings as Partial<LeatherSettings> | undefined)?.count
         if (requested !== undefined && requested !== settings.count) throw new Error('皮革雕刻每次可生成 1 至 4 张')
-        job = { kind: 'leather', settings, hasBase: !!subject, hasPattern: !!craft, ...(batchMode === 'ab-compare' ? { batchMode } : {}) }
+        job = { kind: 'leather', settings, hasBase: !!subject, hasPattern: !!craft, ...(effectiveBatchMode === 'ab-compare' ? { batchMode: effectiveBatchMode } : {}) }
         prompt = applyRulePackAppendix('leather', leatherPrompt(settings, { hasBase: !!subject, hasPattern: !!craft }), settings.scene)
-        name = batchMode === 'ab-compare' ? `${leatherTitle(settings)} · 双模型对比` : leatherTitle(settings)
+        name = effectiveBatchMode === 'ab-compare' ? `${leatherTitle(settings)} · 双模型对比` : leatherTitle(settings)
         size = settings.ratio
-        count = batchMode === 'ab-compare' ? 2 : settings.count
+        count = effectiveBatchMode === 'ab-compare' ? 2 : settings.count
       }
     }
   } else if (Array.isArray(body.batch)) {

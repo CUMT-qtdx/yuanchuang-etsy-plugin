@@ -35,8 +35,8 @@ export const STUDIO_MODULES: readonly StudioModuleMeta[] = [
   {
     id: 'hoop',
     label: '绣绷',
-    moduleVersion: '2.2.0',
-    ruleVersion: 'hoop_rules_v2',
+    moduleVersion: '2.3.0',
+    ruleVersion: 'hoop_rules_v3',
     shelfTitle: '我的绣绷',
     shelfAriaLabel: '绣绷档案',
     newLabel: '新创作',
@@ -68,8 +68,8 @@ export const STUDIO_MODULES: readonly StudioModuleMeta[] = [
   {
     id: 'leather',
     label: '皮革雕刻',
-    moduleVersion: '1.0.0',
-    ruleVersion: 'leather_rules_v1',
+    moduleVersion: '1.1.0',
+    ruleVersion: 'leather_rules_v2',
     shelfTitle: '我的皮革雕刻',
     shelfAriaLabel: '皮革雕刻档案',
     newLabel: '新创作',

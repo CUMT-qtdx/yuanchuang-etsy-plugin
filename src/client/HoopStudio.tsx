@@ -5,8 +5,9 @@ import {
 } from 'lucide-react'
 import type { CreativeBatchMode } from '../etsy/creative.ts'
 import {
-  defaultHoopSettings, hoopAccents, hoopBows, hoopCrops, hoopFabrics, hoopMaterials, hoopScenes,
-  hoopShapes, hoopStyles, normalizeHoopSettings, type HoopSettings,
+  defaultHoopSettings, hoopAccents, hoopBows, hoopCrops, hoopDisplays, hoopFabrics, hoopMaterials,
+  hoopScenesForDisplay, hoopShapes, hoopSizeModes, hoopStyles, isHoopSceneAllowedForDisplay,
+  normalizeHoopSettings, type HoopSettings,
 } from '../etsy/hoop/options.ts'
 import { BowSwatch, FabricSwatch, HoopPreview } from '../etsy/hoop/preview.tsx'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
@@ -25,7 +26,56 @@ const Sample = memo(HoopPreview)
 const newDesign = '__new_hoop__'
 const fileTypes = ['image/jpeg', 'image/png', 'image/webp']
 const failure = (error: unknown): string => error instanceof Error ? error.message : '处理失败，请重试'
-const quickRevisions = ['蝴蝶结压低遮住金属环', '针毡再平实柔和些', '绣字再细更自然', '背景光线更自然']
+const MAX_MULTI_SUBJECTS = 9
+const quickRevisions = ['蝴蝶结压低遮住金属环', '针毡再平实柔和些', '多框大小错落更自然', '背景光线更自然']
+
+/** 多框组合时，将 2～9 张主体图拼成一张高清白底编号参考板（#1..#N），保证任何上游模型都能 100% 完整看清全部主体。 */
+async function composeMultiSubjectSheet(sources: string[]): Promise<string> {
+  const images = await Promise.all(sources.map(src => new Promise<HTMLImageElement>((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve(img)
+    img.onerror = () => reject(new Error('部分主体图无法解码，请重新选择'))
+    img.src = src
+  })))
+  const n = images.length
+  const cols = n <= 2 ? 2 : n <= 4 ? 2 : 3
+  const rows = Math.ceil(n / cols)
+  const cell = n <= 4 ? 760 : 620
+  const pad = 26
+  const header = 42
+  const canvas = document.createElement('canvas')
+  canvas.width = cols * cell
+  canvas.height = rows * cell
+  const ctx = canvas.getContext('2d')
+  if (!ctx) throw new Error('浏览器画布不可用，无法合并多主体参考图')
+  ctx.fillStyle = '#ffffff'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  images.forEach((img, idx) => {
+    const col = idx % cols
+    const row = Math.floor(idx / cols)
+    const x0 = col * cell
+    const y0 = row * cell
+    ctx.strokeStyle = '#e5e0d6'
+    ctx.lineWidth = 2
+    ctx.strokeRect(x0 + 6, y0 + 6, cell - 12, cell - 12)
+    const boxW = cell - pad * 2
+    const boxH = cell - pad * 2 - header
+    const ratio = Math.min(boxW / Math.max(1, img.naturalWidth), boxH / Math.max(1, img.naturalHeight))
+    const drawW = Math.round(img.naturalWidth * ratio)
+    const drawH = Math.round(img.naturalHeight * ratio)
+    const dx = x0 + Math.round((cell - drawW) / 2)
+    const dy = y0 + header + pad + Math.round((boxH - drawH) / 2)
+    ctx.drawImage(img, dx, dy, drawW, drawH)
+    ctx.fillStyle = '#1d4d3e'
+    ctx.fillRect(x0 + 16, y0 + 14, 54, 28)
+    ctx.fillStyle = '#ffffff'
+    ctx.font = 'bold 18px "Microsoft YaHei", sans-serif'
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillText(`#${idx + 1}`, x0 + 43, y0 + 29)
+  })
+  return canvas.toDataURL('image/jpeg', 0.92)
+}
 
 function readPhoto(blob: Blob): Promise<string> {
   if (!fileTypes.includes(blob.type) || !blob.size || blob.size > 10 * 1024 * 1024) {
@@ -97,6 +147,13 @@ function Choice<T extends string>({ label, value, options, onChange, shape }: {
 export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   const [settings, setSettings] = useState<HoopSettings>(defaultHoopSettings)
   const [refs, setRefs] = useState<References>({})
+  const [multiSubjects, setMultiSubjects] = useState<string[]>([])
+  const [savedMultiSheet, setSavedMultiSheet] = useState<string>()
+  const singlePrefsRef = useRef<{ bow: HoopSettings['bow']; scene: HoopSettings['scene'] }>({
+    bow: defaultHoopSettings.bow,
+    scene: defaultHoopSettings.scene,
+  })
+  const multiInputRef = useRef<HTMLInputElement>(null)
   const [selected, setSelected] = useState(''), [index, setIndex] = useState(0)
   const [showSample, setShowSample] = useState(false), [lightbox, setLightbox] = useState(false)
   const [reading, setReading] = useState(false), [submitting, setSubmitting] = useState(false), [downloading, setDownloading] = useState(false)
@@ -118,6 +175,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
     return flat.find(item => !(item.channelId === a?.channelId && item.model === a?.model)) ?? flat[1] ?? flat[0]
   })
   const [retryingId, setRetryingId] = useState('')
+  const [redownloadingId, setRedownloadingId] = useState('')
   const [listingBusy, setListingBusy] = useState(false)
   const [listingError, setListingError] = useState('')
   useEffect(() => {
@@ -167,7 +225,12 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   const liveDone = activePending?.progress?.done ?? 0
   const liveQueuePos = activePending?.progress?.queuePosition
   const busy = props.busy || submitting || revising || reading
-  const canSubmit = !!(refs.subject || settings.notes.trim()) && !busy && !pending
+  const isMulti = settings.display === 'multi'
+  const visibleScenes = hoopScenesForDisplay(settings.display)
+  const effectiveMultiCount = multiSubjects.length >= 2 ? multiSubjects.length : settings.hoopCount
+  const needsMoreMultiSubjects = isMulti && multiSubjects.length === 1 && !savedMultiSheet
+  const hasAnySubject = isMulti ? (multiSubjects.length >= 2 || !!savedMultiSheet || !!refs.subject) : !!refs.subject
+  const canSubmit = !needsMoreMultiSubjects && !!(hasAnySubject || settings.notes.trim()) && !busy && !pending
   const canRevise = !!pic && !!reviseText.trim() && !busy && !pending
   const usingSample = showSample || !pic || !record
   const cleanPart = (s: string): string => s.replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 14)
@@ -181,8 +244,20 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
 
   function reuse(item: RecordItem): void {
     operation.current++; touched.current = true; setReading(false)
-    setLightbox(false); setSelected(item.id); setSettings(normalizeHoopSettings({ ...item.settings, ratio: '1:1' }))
-    setRefs({ subject: item.subject, craft: item.craft }); setIndex(0); setShowSample(false); setError('')
+    setLightbox(false); setSelected(item.id)
+    const restored = normalizeHoopSettings({ ...item.settings, ratio: '1:1' })
+    setSettings(restored)
+    setRefs({ subject: item.subject, craft: item.craft })
+    setMultiSubjects([])
+    setSavedMultiSheet(restored.display === 'multi' ? item.subject : undefined)
+    if (restored.display === 'multi') {
+      const allowedIds = new Set(hoopScenesForDisplay('multi').map(s => s.id))
+      setSuiteScenes(prev => {
+        const filtered = prev.filter(id => allowedIds.has(id as typeof hoopScenesForDisplay extends (...args: never[]) => ReadonlyArray<infer U> ? U extends { id: infer K } ? K : never : never))
+        return filtered.length >= 2 ? filtered : ['panel', 'nursery-wall', 'wood', 'linen']
+      })
+    }
+    setIndex(0); setShowSample(false); setError('')
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
     props.onSelectRecord?.(item.id)
   }
@@ -197,7 +272,101 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
     if (switchToTemplate) setShowSample(true)
     setError('')
   }
+  const switchDisplay = (nextDisplay: HoopSettings['display']): void => {
+    if (nextDisplay === settings.display) return
+    touched.current = true
+    setShowSample(true)
+    setError('')
+    if (nextDisplay === 'multi') {
+      singlePrefsRef.current = { bow: settings.bow, scene: settings.scene }
+      const carried = multiSubjects.length ? multiSubjects : (refs.subject && !savedMultiSheet ? [refs.subject] : [])
+      setMultiSubjects(carried)
+      const nextScene: HoopSettings['scene'] = isHoopSceneAllowedForDisplay(settings.scene, 'multi') && settings.scene !== 'wood'
+        ? settings.scene
+        : 'panel'
+      const allowedIds = new Set<string>(hoopScenesForDisplay('multi').map(s => s.id))
+      setSuiteScenes(prev => {
+        const filtered = prev.filter(id => allowedIds.has(id))
+        return filtered.length >= 2 ? filtered : ['panel', 'nursery-wall', 'wood', 'linen']
+      })
+      setSettings(prev => ({
+        ...prev,
+        display: 'multi',
+        fabricMix: true,
+        hoopCount: Math.max(2, Math.min(MAX_MULTI_SUBJECTS, carried.length >= 2 ? carried.length : 4)),
+        sizeMix: 'varied',
+        bow: 'none',
+        scene: nextScene,
+        ratio: '1:1',
+      }))
+    } else {
+      if (!refs.subject && multiSubjects[0]) {
+        setRefs(prev => ({ ...prev, subject: multiSubjects[0] }))
+      }
+      setSavedMultiSheet(undefined)
+      setSettings(prev => ({
+        ...prev,
+        display: 'single',
+        fabricMix: false,
+        hoopCount: 1,
+        bow: singlePrefsRef.current.bow,
+        scene: singlePrefsRef.current.scene,
+        ratio: '1:1',
+      }))
+    }
+  }
+
+  const loadMultiSubjects = async (files: File[]): Promise<void> => {
+    const photos = files.filter(file => file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name))
+    if (!photos.length || busy) return
+    const remain = MAX_MULTI_SUBJECTS - multiSubjects.length
+    if (remain <= 0) {
+      setError(`多框组合最多支持上传 ${MAX_MULTI_SUBJECTS} 张主体图`)
+      return
+    }
+    const batch = photos.slice(0, remain)
+    touched.current = true
+    const token = ++operation.current
+    setReading(true); setError('')
+    try {
+      const urls = await Promise.all(batch.map(file => readPhoto(file)))
+      await Promise.all(urls.map(url => new Promise<void>((res, rej) => {
+        const pic = new Image(); pic.onload = () => res(); pic.onerror = () => rej(new DOMException('decode')); pic.src = url
+      })))
+      if (operation.current !== token) return
+      setSavedMultiSheet(undefined)
+      setMultiSubjects(prev => {
+        const next = [...prev, ...urls].slice(0, MAX_MULTI_SUBJECTS)
+        setSettings(cur => ({
+          ...cur,
+          display: 'multi',
+          hoopCount: next.length >= 2 ? next.length : Math.max(2, cur.hoopCount),
+        }))
+        return next
+      })
+      setShowSample(true)
+    } catch (caught) {
+      if (operation.current === token) setError(caught instanceof DOMException ? '有图片无法打开，请换一张试试' : failure(caught))
+    } finally { if (operation.current === token) setReading(false) }
+  }
+
+  const removeMultiSubject = (idx: number): void => {
+    setMultiSubjects(prev => {
+      const next = prev.filter((_, i) => i !== idx)
+      setSettings(cur => ({
+        ...cur,
+        hoopCount: next.length >= 2 ? next.length : Math.max(2, cur.hoopCount),
+      }))
+      return next
+    })
+    setShowSample(true)
+  }
+
   const load = async (kind: Place, files: File[]): Promise<void> => {
+    if (isMulti && kind === 'subject') {
+      await loadMultiSubjects(files)
+      return
+    }
     const photos = files.filter(file => file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name))
     if (!photos.length || busy) return
     touched.current = true
@@ -245,9 +414,18 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
     setSubmitting(true); setError(''); setShowSample(true); setIndex(0); setSelected(newDesign); setFinished(undefined)
     setBeforeUrl(undefined); setCompareBefore(false)
     try {
-      const [subject, craft] = await Promise.all([draftPhoto(refs.subject), draftPhoto(refs.craft)])
+      let subject: string | undefined
+      let submitHoopCount = settings.hoopCount
+      if (isMulti && multiSubjects.length >= 2) {
+        const readyList = (await Promise.all(multiSubjects.map(u => draftPhoto(u)))).filter((u): u is string => !!u)
+        subject = await composeMultiSubjectSheet(readyList)
+        submitHoopCount = readyList.length
+      } else {
+        subject = await draftPhoto(isMulti ? (multiSubjects[0] ?? savedMultiSheet ?? refs.subject) : refs.subject)
+      }
+      const craft = await draftPhoto(refs.craft)
       const result = await props.generate({
-        settings: normalizeHoopSettings({ ...settings, ratio: '1:1' }),
+        settings: normalizeHoopSettings({ ...settings, hoopCount: isMulti ? Math.max(2, submitHoopCount) : 1, ratio: '1:1' }),
         batchMode,
         ...(batchMode === 'suite' ? { suiteScenes } : {}),
         ...(batchMode === 'ab-compare' && compareModelA ? { compareModelA } : {}),
@@ -317,17 +495,24 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   const reset = (): void => {
     operation.current++; touched.current = true; setReading(false)
     setLightbox(false); setSelected(newDesign); setFinished(undefined)
-    setSettings(defaultHoopSettings); setRefs({}); setError(''); setShowSample(true); setIndex(0)
+    setSettings(defaultHoopSettings); setRefs({}); setMultiSubjects([]); setSavedMultiSheet(undefined); setError(''); setShowSample(true); setIndex(0)
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
-    setBatchMode('standard'); setListingError('')
+    setBatchMode('standard'); setSuiteScenes(['wood', 'panel', 'linen', 'hand']); setListingError('')
     props.onSelectRecord?.('')
   }
   const handleRetrySlot = async (imageId: string): Promise<void> => {
-    if (!record || !props.retrySlot || retryingId) return
+    if (!record || !props.retrySlot || retryingId || redownloadingId) return
     setRetryingId(imageId); setError('')
     try { setFinished(await props.retrySlot(record.id, imageId)) }
     catch (caught) { setError(failure(caught)) }
     finally { setRetryingId('') }
+  }
+  const handleRedownloadSlot = async (imageId: string): Promise<void> => {
+    if (!record || !props.redownloadSlot || retryingId || redownloadingId) return
+    setRedownloadingId(imageId); setError('')
+    try { setFinished(await props.redownloadSlot(record.id, imageId)) }
+    catch (caught) { setError(failure(caught)) }
+    finally { setRedownloadingId('') }
   }
   const handleGenerateListing = async (): Promise<void> => {
     if (!record || !pic || !props.generateListing || listingBusy) return
@@ -382,8 +567,8 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
       <div className={css.dropOverlay} aria-hidden="true">
         <div className={css.dropOverlayCard}>
           <Upload size={26} />
-          <strong>松开鼠标导入到「主体图」</strong>
-          <span>一次拖 2 张自动分入主体图与工艺样图 · 拖到右侧样图框可单独替换</span>
+          <strong>{isMulti ? `松开鼠标追加到多框主体图（当前 ${multiSubjects.length}/${MAX_MULTI_SUBJECTS}）` : '松开鼠标导入到「主体图」'}</strong>
+          <span>{isMulti ? '支持一次拖入多张主体图，上传几张就在一张图里生成几个绣绷' : '一次拖 2 张自动分入主体图与工艺样图 · 拖到右侧样图框可单独替换'}</span>
         </div>
       </div>
     )}
@@ -451,7 +636,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
               />
             </div>
           ) : usingSample || !record ? (
-            <div className={css.sample} data-scene={settings.scene}><Sample settings={settings} /></div>
+            <div className={css.sample} data-scene={settings.scene}><Sample settings={isMulti ? { ...settings, hoopCount: effectiveMultiCount } : settings} /></div>
           ) : (
             <>
               {pending && (
@@ -494,8 +679,10 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
 
           {usingSample || !record || allSlots.length === 0 ? (
             <div className={css.pills}>
+              {isMulti && <span>多框组合 · {effectiveMultiCount} 个绣绷</span>}
+              {isMulti && <span>{material.sizeMix.label}</span>}
               <span>{material.shape.label}</span>
-              <span>{fabricNum}号 {material.fabric.label}</span>
+              <span>{isMulti && settings.fabricMix ? '全部 12 款底布混搭' : `${fabricNum}号 ${material.fabric.label}`}</span>
               <span>{settings.bow === 'none' ? '不带蝴蝶结' : `${material.bow.code}款 ${material.bow.label}`}</span>
               <span>{material.scene.label}</span>
               <span>{material.style.label}</span>
@@ -507,7 +694,9 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
               itemNoun="绣绷"
               onSelect={i => { setCompareBefore(false); setIndex(i) }}
               onRetrySlot={props.retrySlot ? id => { void handleRetrySlot(id) } : undefined}
+              onRedownloadSlot={props.redownloadSlot ? id => { void handleRedownloadSlot(id) } : undefined}
               retryingId={retryingId}
+              redownloadingId={redownloadingId}
               metaExtra={
                 <>
                   {pic ? <small title={metadataHint(pic.metadata)}>{metadataLabel(pic.metadata)}</small> : null}
@@ -572,27 +761,130 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
         <fieldset className={css.form} aria-label="绣绷设计" disabled={submitting || revising}>
           <div className={css.section}>
             <div className={css.heading}>
-              <h4><ImagePlus size={15} />图案来源</h4>
+              <h4><Layers size={15} />展示方式</h4>
+              <small>{isMulti ? `一张图 ${effectiveMultiCount} 个绣绷` : '单框特写'}</small>
             </div>
-            <div className={css.pair}>
-              {(['subject', 'craft'] as const).map(kind => (
-                <ReferenceSlot key={kind} kind={kind} src={refs[kind]} disabled={busy}
-                  onFiles={files => { void load(kind, files) }}
-                  onRemove={() => { setRefs(previous => ({ ...previous, [kind]: undefined })); change({}) }} />
+            <div className={css.displaySwitch} role="group" aria-label="绣绷展示方式">
+              {hoopDisplays.map(item => (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-pressed={settings.display === item.id}
+                  title={item.hint}
+                  onClick={() => switchDisplay(item.id)}
+                >
+                  {item.label}
+                </button>
               ))}
             </div>
+            {isMulti && (
+              <div className={css.multiSubBar}>
+                <div className={css.choiceBlock}>
+                  <span className={css.subLabel}>框型尺码</span>
+                  <Choice label="多框尺码" value={settings.sizeMix} options={hoopSizeModes} onChange={sizeMix => change({ sizeMix })} />
+                </div>
+                {multiSubjects.length < 2 && (
+                  <div className={css.multiCountRow}>
+                    <span className={css.subLabel}>框数（传 ≥2 张主体图自动同步）</span>
+                    <div className={css.stepper}>
+                      <button type="button" aria-label="减少绣绷个数" disabled={settings.hoopCount <= 2} onClick={() => change({ hoopCount: Math.max(2, settings.hoopCount - 1) })}>
+                        <Minus size={12} />
+                      </button>
+                      <strong>{settings.hoopCount} 个</strong>
+                      <button type="button" aria-label="增加绣绷个数" disabled={settings.hoopCount >= MAX_MULTI_SUBJECTS} onClick={() => change({ hoopCount: Math.min(MAX_MULTI_SUBJECTS, settings.hoopCount + 1) })}>
+                        <Plus size={12} />
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className={css.section}>
+            <div className={css.heading}>
+              <h4><ImagePlus size={15} />{isMulti ? `多主体图（传几张出几个 · ${multiSubjects.length}/${MAX_MULTI_SUBJECTS}）` : '图案来源'}</h4>
+              {isMulti && (multiSubjects.length > 0 || savedMultiSheet) && (
+                <button type="button" className={css.textButton} onClick={() => { setMultiSubjects([]); setSavedMultiSheet(undefined); setShowSample(true) }}>清空</button>
+              )}
+            </div>
+            {isMulti ? (
+              <div className={css.multiUploader}>
+                <input
+                  type="file"
+                  hidden
+                  multiple
+                  ref={multiInputRef}
+                  aria-label="多框绣绷主体图"
+                  accept={fileTypes.join(',')}
+                  disabled={busy}
+                  onChange={event => { void loadMultiSubjects([...event.target.files ?? []]); event.target.value = '' }}
+                />
+                <div className={css.multiGrid}>
+                  {multiSubjects.map((src, idx) => (
+                    <div key={`${idx}-${src.slice(-16)}`} className={css.multiThumb}>
+                      <img src={src} alt={`主体图 #${idx + 1}`} />
+                      <em className={css.multiIdx}>#{idx + 1}</em>
+                      <button
+                        type="button"
+                        className={css.remove}
+                        aria-label={`移除第 ${idx + 1} 张主体图`}
+                        disabled={busy}
+                        onClick={() => removeMultiSubject(idx)}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  ))}
+                  {multiSubjects.length < MAX_MULTI_SUBJECTS && (
+                    <button
+                      type="button"
+                      className={css.multiAddBtn}
+                      disabled={busy}
+                      onClick={() => multiInputRef.current?.click()}
+                    >
+                      <Plus size={18} />
+                      <span>{multiSubjects.length === 0 ? '批量添加主体图' : '继续添加'}</span>
+                      <small>支持多选/整页拖入</small>
+                    </button>
+                  )}
+                </div>
+                <small className={css.multiHint}>
+                  {multiSubjects.length >= 2
+                    ? `已上传 ${multiSubjects.length} 张主体图 → 一张图里生成 ${multiSubjects.length} 个绣绷（一一对应）`
+                    : multiSubjects.length === 1
+                      ? '当前仅 1 张主体图，多框组合请至少再添加 1 张（≥2 张）或切回「单个绣绷」'
+                      : savedMultiSheet
+                        ? `当前复用上次多框参考板（${settings.hoopCount} 个绣绷）；重新添加图片将替换为新一组主体`
+                        : '一次上传 2～9 张动物/角色图，系统自动拼成一张有大有小的多框组合墙面图'}
+                </small>
+                <ReferenceSlot kind="craft" src={refs.craft} disabled={busy}
+                  onFiles={files => { void load('craft', files) }}
+                  onRemove={() => { setRefs(previous => ({ ...previous, craft: undefined })); change({}) }} />
+              </div>
+            ) : (
+              <div className={css.pair}>
+                {(['subject', 'craft'] as const).map(kind => (
+                  <ReferenceSlot key={kind} kind={kind} src={refs[kind]} disabled={busy}
+                    onFiles={files => { void load(kind, files) }}
+                    onRemove={() => { setRefs(previous => ({ ...previous, [kind]: undefined })); change({}) }} />
+                ))}
+              </div>
+            )}
             {reading ? <small className={css.note}>正在读取图片…</small> : null}
-            <StudioFavoriteBar
-              scope="hoop"
-              disabled={busy}
-              slots={[
-                { key: 'subject', label: '主体图', src: refs.subject },
-                { key: 'craft', label: '工艺样图', src: refs.craft },
-              ]}
-              onApply={(slotKey, dataUrl) => { touched.current = true; setRefs(prev => ({ ...prev, [slotKey]: dataUrl })); setShowSample(true) }}
-            />
+            {!isMulti && (
+              <StudioFavoriteBar
+                scope="hoop"
+                disabled={busy}
+                slots={[
+                  { key: 'subject', label: '主体图', src: refs.subject },
+                  { key: 'craft', label: '工艺样图', src: refs.craft },
+                ]}
+                onApply={(slotKey, dataUrl) => { touched.current = true; setRefs(prev => ({ ...prev, [slotKey]: dataUrl })); setShowSample(true) }}
+              />
+            )}
             <textarea aria-label="绣绷图案描述" maxLength={400} rows={2} value={settings.notes} disabled={submitting || revising}
-              placeholder="例如：一只侧身浅黄小鸭，小黑点眼，橙色小脚；或补充宠物姿势与毛色细节"
+              placeholder={isMulti ? '可选：补充整体风格或各框细节（如森林童话小动物组合，整体温柔低饱和配色）' : '例如：一只侧身浅黄小鸭，小黑点眼，橙色小脚；或补充宠物姿势与毛色细节'}
               onChange={event => change({ notes: event.target.value })} />
             <div className={css.stackChoices}>
               <div className={css.choiceBlock}>
@@ -608,16 +900,31 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
 
           <div className={css.section}>
             <div className={css.heading}><h4><SwatchBook size={15} />面料与装饰</h4><small>复古仿木纹框 · 古铜挂环</small></div>
-            <div className={css.label}><strong>底布</strong><span>{fabricNum} 号 · {material.fabric.label}</span></div>
+            <div className={css.label}><strong>底布</strong><span>{isMulti && settings.fabricMix ? '全部 12 款底布随机混搭（尽量不重复）' : `${fabricNum} 号 · ${material.fabric.label}`}</span></div>
+            {isMulti && (
+              <button
+                type="button"
+                className={css.fabricMixBtn}
+                aria-pressed={settings.fabricMix}
+                onClick={() => change({ fabricMix: !settings.fabricMix })}
+              >
+                <Sparkles size={13} />
+                {settings.fabricMix ? '✓ 已开启：全部 12 款底布随机混搭（一眼展示多款）' : '开启：全部 12 款底布随机混搭'}
+              </button>
+            )}
             <div className={css.tiles} role="group" aria-label="绣绷底布">
-              {hoopFabrics.map((fabric, i) => (
-                <button type="button" key={fabric.id} className={css.tile}
-                  aria-label={`${i + 1} 号 ${fabric.label}`} aria-pressed={settings.fabric === fabric.id} onClick={() => change({ fabric: fabric.id })}>
-                  <span className={css.weave}><FabricSwatch fabric={fabric} /></span>
-                  <span className={css.tileName}><b>{i + 1}</b>{fabric.label}</span>
-                  {settings.fabric === fabric.id && <i className={css.tick}><Check size={10} strokeWidth={3} /></i>}
-                </button>
-              ))}
+              {hoopFabrics.map((fabric, i) => {
+                const activeTile = !(isMulti && settings.fabricMix) && settings.fabric === fabric.id
+                return (
+                  <button type="button" key={fabric.id} className={css.tile}
+                    aria-label={`${i + 1} 号 ${fabric.label}`} aria-pressed={activeTile}
+                    onClick={() => change({ fabric: fabric.id, ...(isMulti ? { fabricMix: false } : {}) })}>
+                    <span className={css.weave}><FabricSwatch fabric={fabric} /></span>
+                    <span className={css.tileName}><b>{i + 1}</b>{fabric.label}</span>
+                    {activeTile && <i className={css.tick}><Check size={10} strokeWidth={3} /></i>}
+                  </button>
+                )
+              })}
             </div>
             <div className={css.label}><strong>顶部蝴蝶结</strong><span>{settings.bow === 'none' ? '不带蝴蝶结 · 裸露古铜挂环' : `${material.bow.code} 款 · 绑在顶部挂环上`}</span></div>
             <div className={css.bowTiles} role="group" aria-label="顶部蝴蝶结">
@@ -630,9 +937,9 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
                 </button>
               ))}
             </div>
-            <div className={css.label}><strong>拍摄背景</strong><span>{material.scene.label}</span></div>
+            <div className={css.label}><strong>拍摄背景</strong><span>{isMulti ? `${material.scene.label} · 仅展示多框适用背景` : material.scene.label}</span></div>
             <div className={css.sceneGrid} role="group" aria-label="绣绷拍摄背景">
-              {hoopScenes.map(scene => (
+              {visibleScenes.map(scene => (
                 <button type="button" key={scene.id} className={css.sceneCard} aria-label={scene.label} aria-pressed={settings.scene === scene.id} onClick={() => change({ scene: scene.id })}>
                   <span className={css.sceneThumb}>
                     <img src={SCENE_THUMBS.hoop[scene.id]} alt="" />
@@ -679,8 +986,8 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
                   {hoopAccents.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
                 </select>
               </label>
-              <label>绣字
-                <input aria-label="绣字" value={settings.name} maxLength={30} onChange={event => change({ name: event.target.value })} placeholder="名字（留空不绣字）" />
+              <label>{isMulti ? '主框绣字（多框建议留空）' : '绣字'}
+                <input aria-label="绣字" value={settings.name} maxLength={30} onChange={event => change({ name: event.target.value })} placeholder={isMulti ? '留空不绣字（更简洁）' : '名字（留空不绣字）'} />
               </label>
             </div>
           </div>
@@ -693,7 +1000,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
           <BatchModeBar
             mode={batchMode}
             onModeChange={setBatchMode}
-            suiteOptions={hoopScenes}
+            suiteOptions={visibleScenes}
             suiteScenes={suiteScenes}
             onSuiteScenesChange={setSuiteScenes}
             channels={props.channels}
@@ -734,6 +1041,8 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
           <button type="button" className={css.primary} data-hoop-generate="" onClick={() => { void submit() }} disabled={!canSubmit}>
             {pending
               ? <><LoaderCircle size={17} className={css.spin} />{revising ? '正在修改绣绷…' : '正在生成绣绷…'}</>
+              : needsMoreMultiSubjects
+                ? <><ImagePlus size={16} />请再添加至少 1 张主体图（多框需 ≥2 张）</>
               : batchMode === 'suite'
                 ? <><Sparkles size={17} />一键出 {suiteScenes.length} 场景套图</>
                 : batchMode === 'ab-compare'

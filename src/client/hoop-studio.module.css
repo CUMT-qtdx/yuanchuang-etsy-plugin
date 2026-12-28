@@ -297,6 +297,77 @@
 .section { padding: 13px 16px }
 .section + .section { border-top: 1px solid var(--h-line) }
 
+.displaySwitch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.studio .displaySwitch button {
+  padding: 7px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 9px;
+}
+.studio .displaySwitch button[aria-pressed=true] {
+  border-color: var(--h-green);
+  background: var(--h-picked);
+  color: var(--h-green);
+}
+.multiSubBar { display: grid; gap: 8px; margin-top: 9px }
+.multiCountRow { display: flex; align-items: center; justify-content: space-between; gap: 8px }
+.multiUploader { display: grid; gap: 8px }
+.multiGrid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px }
+.multiThumb {
+  position: relative;
+  aspect-ratio: 1;
+  border-radius: 9px;
+  border: 1px solid var(--h-line);
+  background: #fff;
+  overflow: visible;
+}
+.multiThumb img { width: 100%; height: 100%; object-fit: cover; border-radius: 8px; display: block }
+.multiIdx {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-style: normal;
+  font-size: 10px;
+  font-weight: 700;
+  background: rgba(29, 77, 62, 0.88);
+  color: #fff;
+}
+.studio .multiAddBtn {
+  aspect-ratio: 1;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px;
+  border: 1.5px dashed color-mix(in srgb, var(--h-green) 36%, var(--h-line));
+  background: var(--h-subtle);
+  color: var(--h-accent);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+.studio .multiAddBtn small { font-size: 9.5px; color: var(--h-muted); font-weight: 400 }
+.multiHint { font-size: 11.5px; color: var(--h-accent); line-height: 1.45 }
+.studio .fabricMixBtn {
+  width: 100%;
+  margin-bottom: 7px;
+  padding: 7px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 9px;
+  background: var(--h-subtle);
+  color: var(--h-ink);
+}
+.studio .fabricMixBtn[aria-pressed=true] {
+  border-color: var(--h-green);
+  background: var(--h-picked);
+  color: var(--h-green);
+}
+
 .pair, .detailRow { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px }
 .slot { position: relative; min-width: 0 }
 .studio .upload {

@@ -24,7 +24,9 @@ function hexColor(id: LeatherSettings['color'], isSaffiano: boolean): string {
   return isSaffiano ? '#62C2C5' : '#9B5731'
 }
 
-function engraveInk(s: LeatherSettings, isSaffiano: boolean): { stroke: string; opacity: number } {
+function engraveInk(s: LeatherSettings, isSaffiano: boolean): { stroke: string; opacity: number; glow?: string } {
+  if (s.engraveTone === 'gold_foil') return { stroke: '#e8c468', opacity: 0.96, glow: 'rgba(218, 165, 32, 0.35)' }
+  if (s.engraveTone === 'silver_foil') return { stroke: '#dce2ea', opacity: 0.96, glow: 'rgba(190, 200, 215, 0.35)' }
   const tonal = s.engraveTone === 'tonal_deboss'
     || (s.engraveTone === 'auto' && (isSaffiano || s.product === 'travel_set' || s.scene === 'oak_giftbox'))
   return tonal ? { stroke: '#10343a', opacity: 0.42 } : { stroke: '#231309', opacity: 0.72 }
@@ -103,7 +105,7 @@ export function LeatherBlueprintPreview(props: { settings: LeatherSettings }): R
   const { settings } = props
   const mat = leatherMaterials(settings)
   const styleMeta = leatherBlankStyles.find(item => item.id === settings.blankStyle) ?? leatherBlankStyles[0]
-  const isSaffiano = styleMeta.family === 'saffiano' || settings.product === 'travel_set' || settings.color === 'tiffany' || settings.color === 'sky_blue'
+  const isSaffiano = (settings.product !== 'any_leather' && styleMeta.family === 'saffiano') || settings.product === 'travel_set' || settings.color === 'tiffany' || settings.color === 'sky_blue'
   const fill = hexColor(settings.color, isSaffiano)
   const bg = SCENE_BG[settings.scene]
   const ink = engraveInk(settings, isSaffiano)
@@ -137,7 +139,31 @@ export function LeatherBlueprintPreview(props: { settings: LeatherSettings }): R
       </defs>
       <rect width="420" height="260" rx="12" fill="url(#leatherBgGrad)" />
 
-      {settings.display === 'multi_color' && settings.product !== 'travel_set' ? (
+      {settings.mode === 'texture_only' ? (
+        <g>
+          <rect x="64" y="34" width="292" height="190" rx="12" fill="rgba(255,253,249,0.72)" stroke="rgba(29,77,62,0.35)" strokeWidth="1.5" strokeDasharray="5 4" />
+          <rect x="116" y="64" width="188" height="118" rx="12" fill={fill} stroke="rgba(0,0,0,0.24)" strokeWidth="1.5" />
+          <rect x="124" y="72" width="172" height="102" rx="8" fill="none" stroke="rgba(255,255,255,0.4)" strokeWidth="1" strokeDasharray="3 2.5" />
+          <Emblem x={210} y={118} r={22} text={settings.engravingText || 'REAL TEXTURE'} ink={ink} />
+          <text x="210" y="206" textAnchor="middle" fill="#1d4d3e" fontSize="11.5" fontWeight="700">锁定原图背景与摆放 · 仅精修 {mat.engraveTone.label} 质感</text>
+        </g>
+      ) : settings.product === 'any_leather' ? (
+        <g>
+          {/* 通用皮具组合示意：洗漱包 + 钥匙扣 + 钱包 */}
+          <g transform="translate(150 132)">
+            <rect x="-74" y="-44" width="148" height="92" rx="14" fill={fill} stroke="rgba(0,0,0,0.24)" strokeWidth="1.5" />
+            <line x1="-64" y1="-34" x2="64" y2="-34" stroke="#c5a467" strokeWidth="3" strokeDasharray="4 2" />
+            <path d="M -74 -12 H -88 Q -94 -12 -94 -2 V 14 Q -94 24 -88 24 H -74" fill="none" stroke={fill} strokeWidth="7" strokeLinecap="round" />
+            <Emblem x={26} y={8} r={16} text={settings.engravingText || 'J.D'} ink={ink} />
+          </g>
+          <g transform="translate(306 142) rotate(12)">
+            <circle cx="0" cy="-54" r="14" fill="none" stroke="#9e7f42" strokeWidth="4" />
+            <rect x="-24" y="-36" width="48" height="82" rx="8" fill={fill} stroke="rgba(0,0,0,0.24)" strokeWidth="1.4" />
+            <rect x="-19" y="-31" width="38" height="72" rx="5" fill="none" stroke="rgba(255,255,255,0.42)" strokeWidth="0.9" strokeDasharray="3 2" />
+            <Emblem x={0} y={2} r={12} text={settings.engravingText ? settings.engravingText.slice(0, 4) : 'A|J'} ink={ink} />
+          </g>
+        </g>
+      ) : settings.display === 'multi_color' && settings.product !== 'travel_set' ? (
         <g>
           {multiColors.map((col, idx) => {
             const positions = [
@@ -181,9 +207,9 @@ export function LeatherBlueprintPreview(props: { settings: LeatherSettings }): R
       )}
 
       <g transform="translate(14 234)">
-        <rect x="0" y="-14" width="186" height="22" rx="11" fill="rgba(20, 32, 26, 0.72)" />
+        <rect x="0" y="-14" width="232" height="22" rx="11" fill="rgba(20, 32, 26, 0.74)" />
         <text x="10" y="1" fill="#fffdf9" fontSize="10.5" fontWeight="600">
-          结构示意 · {mat.blankStyle.short}
+          {settings.mode === 'texture_only' ? `锁景精修 · ${mat.engraveTone.label}` : `结构示意 · ${mat.product.label} · ${mat.engraveTone.short}`}
         </text>
       </g>
     </svg>

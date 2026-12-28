@@ -1,5 +1,5 @@
 import { useId } from 'react'
-import { hoopMaterials, type HoopSettings, type hoopFabrics } from './options.ts'
+import { hoopMaterials, pickMultiHoopFabrics, type HoopSettings, type hoopFabrics } from './options.ts'
 
 type Fabric = typeof hoopFabrics[number]
 type Bow = HoopSettings['bow']
@@ -122,7 +122,33 @@ function Flower({ x, y, angle = 0 }: { x: number; y: number; angle?: number }): 
 // 切角八角长方框路径（对应 1688 11.2cm × 14.8cm 复古仿木纹八角框）。
 const OCTAGON_PATH = 'M 145 68 H 255 Q 264 68 271 75 L 299 103 Q 306 110 306 119 V 291 Q 306 300 299 307 L 271 335 Q 264 342 255 342 H 145 Q 136 342 129 335 L 101 307 Q 94 300 94 291 V 119 Q 94 110 101 103 L 129 75 Q 136 68 145 68 Z'
 
-/** 纯净空绣绷模板预览：实时展示外框、底布、顶部蝴蝶结、边饰、绣字与拍摄背景，不放示例动物。 */
+// 多框组合墙面布局坐标（最多 9 个）：严格按最宽圆形框（rx=138）几何防碰撞验算，
+// 任何 2～9 个绣绷、圆形/椭圆形/八角形、有大有小或大小统一均零重叠、零裁切。
+const MULTI_LAYOUTS_VARIED: ReadonlyArray<{ x: number; y: number; s: number }> = [
+  { x: 148, y: 168, s: 0.36 }, // #1 大号左主框 (r≈50)
+  { x: 264, y: 204, s: 0.35 }, // #2 大号右主框 (r≈48)
+  { x: 64, y: 238, s: 0.25 },  // #3 中号左下 (r≈34)
+  { x: 348, y: 146, s: 0.25 }, // #4 中号右上 (r≈34)
+  { x: 222, y: 84, s: 0.23 },  // #5 中小上中 (r≈32)
+  { x: 66, y: 102, s: 0.20 },  // #6 小号左上 (r≈28)
+  { x: 158, y: 282, s: 0.23 }, // #7 中小下中 (r≈32)
+  { x: 306, y: 66, s: 0.19 },  // #8 小号右上顶 (r≈26)
+  { x: 346, y: 274, s: 0.21 }, // #9 小号右下 (r≈29)
+]
+
+const MULTI_LAYOUTS_UNIFORM: ReadonlyArray<{ x: number; y: number; s: number }> = [
+  { x: 140, y: 175, s: 0.27 },
+  { x: 260, y: 175, s: 0.27 },
+  { x: 80, y: 278, s: 0.25 },
+  { x: 200, y: 278, s: 0.25 },
+  { x: 320, y: 278, s: 0.25 },
+  { x: 80, y: 74, s: 0.25 },
+  { x: 200, y: 74, s: 0.25 },
+  { x: 320, y: 74, s: 0.25 },
+  { x: 350, y: 175, s: 0.24 },
+]
+
+/** 纯净空绣绷模板预览：实时展示单框或多框组合外框、底布（含12款混搭）、顶部蝴蝶结、边饰、绣字与拍摄背景。 */
 export function HoopPreview({ settings }: { settings: HoopSettings }): React.JSX.Element {
   const unique = useId().replaceAll(':', '') + 'sample'
   const id = (key: string): string => unique + key
@@ -137,6 +163,57 @@ export function HoopPreview({ settings }: { settings: HoopSettings }): React.JSX
       : <ellipse cx="200" cy="205" rx={rx} ry="138" fill={fill} stroke={stroke} strokeWidth={strokeWidth} strokeDasharray={dash} opacity={opacity} />
 
   const bowDesc = settings.bow === 'none' ? '不带蝴蝶结' : `${m.bow.label}蝴蝶结`
+
+  if (settings.display === 'multi') {
+    const n = Math.max(2, Math.min(9, settings.hoopCount || 6))
+    const fabrics = settings.fabricMix ? pickMultiHoopFabrics(n) : Array.from({ length: n }, () => m.fabric)
+    const slots = (settings.sizeMix === 'uniform' ? MULTI_LAYOUTS_UNIFORM : MULTI_LAYOUTS_VARIED).slice(0, n)
+    return <svg role="img" aria-label={`多框选材模板，${n}个${m.shape.label}绣绷，${settings.fabricMix ? '多款底布混搭' : m.fabric.label}，${bowDesc}，${m.scene.label}`} viewBox="0 -8 400 388" width="100%" height="100%">
+      {fabrics.map((fab, idx) => <Weave key={idx} id={id(`mf${idx}`)} fabric={fab} small />)}
+      <defs>
+        <linearGradient id={id('timber')} x1=".12" y1=".04" x2=".65" y2="1">
+          <stop stopColor="#c9935b"/><stop offset=".22" stopColor="#dfa971"/><stop offset=".45" stopColor="#a76b39"/><stop offset=".7" stopColor="#d39a62"/><stop offset="1" stopColor="#8a5228"/>
+        </linearGradient>
+        <linearGradient id={id('metal')} x1="0" y1="0" x2=".8" y2=".7">
+          <stop stopColor="#55422a"/><stop offset=".46" stopColor="#ac8754"/><stop offset=".7" stopColor="#735b32"/><stop offset="1" stopColor="#433220"/>
+        </linearGradient>
+        <radialGradient id={id('light')} r=".68" cx=".44" cy=".36">
+          <stop stopColor="#fff" stopOpacity=".11"/><stop offset=".8" stopColor="#70401b" stopOpacity=".03"/><stop offset="1" stopColor="#412918" stopOpacity=".24"/>
+        </radialGradient>
+      </defs>
+      {slots.map((pos, idx) => {
+        const scale = pos.s
+        return (
+          <g key={idx} transform={`translate(${pos.x} ${pos.y}) scale(${scale}) translate(-200 -205)`} style={{ filter: 'drop-shadow(2px 6px 5px #3f28172e)' }}>
+            {settings.bow === 'none' && (
+              <g stroke={url('metal')} strokeLinecap="round" fill="none">
+                <path d="M187 52Q175 32 200 31Q225 32 213 52Z" strokeWidth="7" />
+                <path d="M182 54H218M200 52V68" strokeWidth="9" />
+              </g>
+            )}
+            {renderFrame(url(`mf${idx}`))}
+            {renderFrame(url(`mf${idx}grain`))}
+            {renderFrame(url('light'), '#5a3118', 16)}
+            {renderFrame('none', url('timber'), 13)}
+            {renderFrame('none', '#4b2610', 3, '7 6 3 5', .65)}
+            <text x="200" y="216" textAnchor="middle" fill={['brown', 'green', 'brown-plaid'].includes(fabrics[idx]!.id) ? '#fff7e6' : '#3d332a'} opacity=".68" fontSize="34" fontWeight="700">#{idx + 1}</text>
+            {settings.bow !== 'none' && (
+              <g transform={`translate(200 ${oct ? 56 : 55}) scale(0.9)`}>
+                <Ribbon bow={settings.bow} />
+              </g>
+            )}
+          </g>
+        )
+      })}
+      <g transform="translate(12 348)">
+        <rect x="0" y="0" width="236" height="22" rx="11" fill="rgba(29, 77, 62, 0.84)" />
+        <text x="12" y="15" fill="#fffdf9" fontSize="10.5" fontWeight="600">
+          多框组合 · {n} 个绣绷 · {settings.fabricMix ? '多款底布混搭' : m.fabric.label} · {settings.sizeMix === 'varied' ? '有大有小' : '大小统一'}
+        </text>
+      </g>
+    </svg>
+  }
+
   return <svg role="img" aria-label={`选材模板，${m.shape.label}，${m.fabric.label}底布，${bowDesc}，${m.scene.label}`} viewBox="0 -8 400 388" width="100%" height="100%">
     <Weave id={id('fabric')} fabric={m.fabric} />
     <defs>

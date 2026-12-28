@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
-  defaultHoopSettings, hoopBows, hoopFabrics, hoopMaterials, hoopPrompt, hoopScenes, hoopShapes, hoopStyles, hoopTitle, normalizeHoopSettings,
+  HOOP_MULTI_SCENE_IDS, HOOP_RULES_VERSION, defaultHoopSettings, hoopBows, hoopDisplays, hoopFabrics,
+  hoopMaterials, hoopPrompt, hoopRevisePrompt, hoopScenes, hoopScenesForDisplay, hoopShapes, hoopSizeModes,
+  hoopStyles, hoopTitle, isHoopSceneAllowedForDisplay, normalizeHoopSettings, pickMultiHoopFabrics,
 } from '../src/etsy/hoop/options.ts'
 
 test('绣绷选材与实物色卡的编号、蝴蝶结和拍摄背景一致', () => {
@@ -59,4 +61,61 @@ test('旧设置和异常输入均回到有效选项，保留可见文字与张�
   assert.equal(Array.from(normalizeHoopSettings({ name: '猫'.repeat(31) }).name).length, 30)
   assert.equal(normalizeHoopSettings({ notes: 'a'.repeat(620) }).notes.length, 400)
   assert.equal(hoopTitle({ name: '小狗', fabric: 'natural', shape: 'round', style: 'realistic' }), '小狗 · 本色圆形绣绷 · 写实')
+})
+
+test('多框组合墙面（v3）：传几张出几个、有大有小、全部12款实拍底布不重复混搭且保留单框兼容', () => {
+  assert.equal(HOOP_RULES_VERSION, 'hoop_rules_v3')
+  assert.deepEqual(hoopDisplays.map(d => d.id), ['single', 'multi'])
+  assert.deepEqual(hoopSizeModes.map(m => m.id), ['varied', 'uniform'])
+
+  // 选 8 个绣绷时，12 款仓库底布分配 8 款完全不重复的真实底布
+  const eightFabrics = pickMultiHoopFabrics(8)
+  assert.equal(eightFabrics.length, 8)
+  assert.equal(new Set(eightFabrics.map(f => f.id)).size, 8)
+
+  const multi = normalizeHoopSettings({ display: 'multi', hoopCount: 8, fabricMix: true, sizeMix: 'varied', bow: 'none', scene: 'panel' })
+  assert.equal(multi.display, 'multi')
+  assert.equal(multi.hoopCount, 8)
+  assert.equal(multi.fabricMix, true)
+  const prompt = hoopPrompt(multi, false, true)
+  assert.match(prompt, /EXACTLY 8 separate handmade needle-felted wool embroidery hoops/)
+  assert.match(prompt, /labeled #1 through #8/)
+  assert.match(prompt, /NEVER write or stitch the helper numbers/)
+  assert.match(prompt, /ORGANIC MIXED SIZES/)
+  assert.match(prompt, /Hoop #8/)
+  assert.match(prompt, /MAXIMUM REAL FABRIC VARIETY/)
+  assert.match(prompt, /whitewashed vertical shiplap/)
+  assert.match(prompt, /antique-brass D-ring hanging loop completely bare/)
+  assert.match(hoopTitle(multi), /8框组合绣绷 · 多底布混搭/)
+
+  // 关闭混搭时全套统一底布
+  const unified = normalizeHoopSettings({ display: 'multi', hoopCount: 4, fabricMix: false, fabric: 'sage-plaid', sizeMix: 'uniform', bow: 'linen', scene: 'wood' })
+  const unifiedPrompt = hoopPrompt(unified, false, true)
+  assert.match(unifiedPrompt, /UNIFIED GROUND FABRIC/)
+  assert.match(unifiedPrompt, /BALANCED UNIFORM SIZES/)
+  assert.match(unifiedPrompt, /EXACTLY 4 separate handmade/)
+
+  // 多框局部精修保留框数与混搭底布
+  const rev = hoopRevisePrompt(multi, '把小熊调大一点')
+  assert.match(rev, /Keep ALL 8 hoops/)
+  assert.match(rev, /distinct real store fabrics/)
+})
+
+test('多框组合自动拦截「窗边手持 / 桌面木支架 / 牛皮礼盒拍」等单框物理冲突场景并区分手作桌平铺与柔白棉麻', () => {
+  assert.deepEqual(HOOP_MULTI_SCENE_IDS, ['panel', 'nursery-wall', 'wood', 'linen', 'craft-flatlay'])
+  for (const forbidden of ['hand', 'wood-easel', 'gift-box']) {
+    assert.equal(isHoopSceneAllowedForDisplay(forbidden, 'multi'), false)
+    assert.equal(isHoopSceneAllowedForDisplay(forbidden, 'single'), true)
+    assert.equal(normalizeHoopSettings({ display: 'multi', hoopCount: 6, scene: forbidden }).scene, 'panel')
+  }
+  const multiSceneIds = hoopScenesForDisplay('multi').map(s => s.id)
+  assert.deepEqual(multiSceneIds, ['panel', 'nursery-wall', 'wood', 'linen', 'craft-flatlay'])
+  assert.equal(hoopScenesForDisplay('single').length, 8)
+  assert.equal(isHoopSceneAllowedForDisplay('custom', 'multi'), true)
+
+  const linenPrompt = hoopPrompt({ display: 'multi', hoopCount: 4, scene: 'linen', notes: '四只小动物' }, false, false)
+  const craftPrompt = hoopPrompt({ display: 'multi', hoopCount: 4, scene: 'craft-flatlay', notes: '四只小动物' }, false, false)
+  assert.notEqual(linenPrompt, craftPrompt)
+  assert.match(craftPrompt, /ARTISAN CRAFT TABLE MULTI-HOOP FLAT-LAY/)
+  assert.match(craftPrompt, /vintage brass embroidery scissors/)
 })

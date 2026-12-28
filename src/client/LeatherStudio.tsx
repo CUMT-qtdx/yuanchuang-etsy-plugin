@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  Check, ChevronLeft, ChevronRight, Copy, Download, Expand, ImagePlus, Layers,
+  Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Expand, ImagePlus, Layers,
   LoaderCircle, Minus, Palette, PencilLine, Plus, RotateCcw, Sparkles, Stamp, Upload, Wand2, X,
 } from 'lucide-react'
 import type { CreativeBatchMode } from '../etsy/creative.ts'
 import {
-  defaultLeatherSettings, leatherBlankStyles, leatherColors, leatherDisplays, leatherEngraveTones,
-  leatherMaterials, leatherModes, leatherProducts, leatherScenes, normalizeLeatherSettings, type LeatherSettings,
+  defaultLeatherSettings, isLeatherSceneAllowed, leatherBlankStyles, leatherColors, leatherDisplays,
+  leatherEngraveDepths, leatherMaterials, leatherModes, leatherProducts, leatherScenesFor,
+  normalizeLeatherSettings, type LeatherSettings,
 } from '../etsy/leather/options.ts'
 import { LeatherBlankGlyph, LeatherBlueprintPreview } from '../etsy/leather/preview.tsx'
 import { metadataHint, metadataLabel } from '../metadata/status.ts'
@@ -23,7 +24,15 @@ interface References { base?: string; pattern?: string }
 
 const newDesign = '__new__'
 const fileTypes = ['image/jpeg', 'image/png', 'image/webp']
-const quickRevisions = ['改为同色微凹无黑棕焦色', '礼盒扶正成左竖右正排布', '图案居中放大一点', '背景光线更温暖自然'] as const
+const quickRevisions = ['只增强激光凹刻真实质感不换背景', '改为烫金压印质感', '改为烫银压印质感', '改为同色微凹无黑棕焦色', '图案居中微调'] as const
+const quickTextureHints = ['消除平面黑字贴图感', '凹陷边缘光影更真实', '保留原图礼盒与所有道具不动'] as const
+const PRIMARY_COLOR_IDS = new Set(['keep', 'caramel', 'espresso', 'forest', 'charcoal', 'burgundy', 'navy', 'tiffany'])
+const PRODUCT_SHORT_LABELS: Record<LeatherSettings['product'], string> = {
+  any_leather: '不限款·随原图',
+  luggage_tag: '行李牌',
+  passport_holder: '护照夹',
+  travel_set: '礼盒两件套',
+}
 
 const failure = (caught: unknown): string => caught instanceof Error && caught.message ? caught.message : '操作失败，请稍后重试'
 
@@ -64,11 +73,11 @@ function LeatherReferenceSlot(props: {
   const [drag, setDrag] = useState(false)
   const isBase = props.kind === 'base'
   const label = isBase
-    ? (props.mode === 'redesign' ? '参考图' : '素皮胚原图')
-    : '雕刻图案 / Logo'
+    ? (props.mode === 'texture_only' ? '待精修成品图' : props.mode === 'redesign' ? '参考图' : '素皮胚 / 实物图')
+    : (props.mode === 'texture_only' ? '替换图案（可选）' : '雕刻图案 / Logo')
   const subHint = isBase
-    ? (props.mode === 'redesign' ? '传对标爆款图做改款' : '可选，不传则按下方固定款')
-    : '自动去白底 · 纯激光烧灼'
+    ? (props.mode === 'texture_only' ? '必传 · 锁定摆放与背景' : props.mode === 'redesign' ? '传对标爆款图做改款' : '任意皮具原图，不传按固定款')
+    : (props.mode === 'texture_only' ? '留空则直接精修原图已有图案' : '自动去白底 · 激光/金银箔')
   return <div className={css.slot} data-kind={props.kind} data-drag={drag} data-filled={!!props.src}
     onDragOver={event => {
       if (!Array.from(event.dataTransfer.types).includes('Files')) return
@@ -127,9 +136,13 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
     return flat.find(item => !(item.channelId === a?.channelId && item.model === a?.model)) ?? flat[1] ?? flat[0]
   })
   const [retryingId, setRetryingId] = useState('')
+  const [redownloadingId, setRedownloadingId] = useState('')
   const [listingBusy, setListingBusy] = useState(false)
   const [listingError, setListingError] = useState('')
   const [showBlueprint, setShowBlueprint] = useState(false)
+  const [showTextureReplace, setShowTextureReplace] = useState(false)
+  const [showAllColors, setShowAllColors] = useState(false)
+  const [showBlankPicker, setShowBlankPicker] = useState(false)
 
   useEffect(() => {
     const flat = (props.channels ?? []).flatMap(c => c.models.map(m => ({ channelId: c.id, model: m.alias })))
@@ -178,8 +191,22 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
   const liveDone = activePending?.progress?.done ?? 0
   const liveQueuePos = activePending?.progress?.queuePosition
   const busy = props.busy || submitting || revising || reading
-  const needsBaseForRedesign = settings.mode === 'redesign' && !refs.base
-  const canSubmit = !needsBaseForRedesign && !busy && !pending
+  const needsBaseForMode = (settings.mode === 'redesign' || settings.mode === 'texture_only') && !refs.base
+  const needsAnyLeatherSource = settings.mode === 'blank' && settings.product === 'any_leather' && !refs.base && !settings.notes.trim()
+  const isTextureOnly = settings.mode === 'texture_only'
+  const visibleScenes = leatherScenesFor(settings.product, settings.display)
+  const extraColorSelected = !PRIMARY_COLOR_IDS.has(settings.color)
+  const displayedColors = showAllColors || extraColorSelected
+    ? leatherColors
+    : leatherColors.filter(c => PRIMARY_COLOR_IDS.has(c.id))
+  const extraColorCount = leatherColors.length - PRIMARY_COLOR_IDS.size
+  const textureReplaceExpanded = showTextureReplace || !!refs.pattern || !!settings.engravingText.trim()
+  const blankPickerCollapsed = !!refs.base && settings.blankStyle === 'follow_upload' && !showBlankPicker
+  const primaryTone: 'laser' | 'gold_foil' | 'silver_foil' =
+    settings.engraveTone === 'gold_foil' ? 'gold_foil'
+      : settings.engraveTone === 'silver_foil' ? 'silver_foil'
+        : 'laser'
+  const canSubmit = !needsBaseForMode && !needsAnyLeatherSource && !busy && !pending
   const canRevise = !!pic && !!reviseText.trim() && !busy && !pending
   const cleanPart = (s: string): string => s.replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 14)
   const previews = record?.images.map((image, i) => ({
@@ -192,7 +219,20 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
 
   function reuse(item: RecordItem): void {
     operation.current++; touched.current = true; setReading(false)
-    setLightbox(false); setSelected(item.id); setSettings(normalizeLeatherSettings({ ...item.leatherSettings, ratio: '1:1' }))
+    setLightbox(false); setSelected(item.id)
+    const next = normalizeLeatherSettings(item.leatherSettings)
+    const allowedScenes = leatherScenesFor(next.product, next.display)
+    const allowedIds = new Set<string>(allowedScenes.map(s => s.id))
+    setSettings({ ...next, ratio: next.mode === 'texture_only' ? 'auto' : '1:1' })
+    setSuiteScenes(prev => {
+      const filtered = prev.filter(id => allowedIds.has(id))
+      return filtered.length >= 2 ? filtered : allowedScenes.slice(0, 4).map(s => s.id)
+    })
+    if (next.mode === 'texture_only' && (batchMode === 'suite' || batchMode === 'multi-color-sku')) {
+      setBatchMode('standard')
+    } else if (next.display === 'multi_color' && batchMode === 'multi-color-sku') {
+      setBatchMode('standard')
+    }
     setRefs({ base: item.subject, pattern: item.craft }); setIndex(0); setError('')
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
     props.onSelectRecord?.(item.id)
@@ -206,7 +246,32 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
 
   const change = (patch: Partial<LeatherSettings>): void => {
     touched.current = true
-    setSettings(previous => ({ ...previous, ...patch, ratio: '1:1' }))
+    const nextProduct = patch.product ?? settings.product
+    const nextDisplay = patch.display ?? settings.display
+    const nextMode = patch.mode ?? settings.mode
+    const allowedScenes = leatherScenesFor(nextProduct, nextDisplay)
+    const allowedIds = new Set<string>(allowedScenes.map(s => s.id))
+    setSettings(previous => {
+      const candidateScene = patch.scene ?? previous.scene
+      const safeScene = isLeatherSceneAllowed(candidateScene, nextProduct, nextDisplay)
+        ? candidateScene
+        : (allowedScenes[0]?.id ?? 'rustic_wood')
+      return {
+        ...previous,
+        ...patch,
+        scene: safeScene,
+        ratio: patch.ratio ?? (nextMode === 'texture_only' ? 'auto' : '1:1'),
+      }
+    })
+    setSuiteScenes(prev => {
+      const filtered = prev.filter(id => allowedIds.has(id))
+      return filtered.length >= 2 ? filtered : allowedScenes.slice(0, 4).map(s => s.id)
+    })
+    if (nextMode === 'texture_only' && (batchMode === 'suite' || batchMode === 'multi-color-sku')) {
+      setBatchMode('standard')
+    } else if (nextDisplay === 'multi_color' && batchMode === 'multi-color-sku') {
+      setBatchMode('standard')
+    }
     setError('')
   }
 
@@ -254,8 +319,8 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
   // 全工作区智能拖放目标：若素胚/参考图为空先落主槽，主槽已有且图案为空则自动落图案槽
   const autoDropKind: SlotKind = !refs.base ? 'base' : !refs.pattern ? 'pattern' : 'base'
   const autoDropLabel = autoDropKind === 'base'
-    ? (settings.mode === 'redesign' ? '参考图' : '素皮胚原图')
-    : '雕刻图案 / Logo'
+    ? (settings.mode === 'texture_only' ? '待精修成品图' : settings.mode === 'redesign' ? '参考图' : '素皮胚 / 实物图')
+    : (settings.mode === 'texture_only' ? '替换图案（可选）' : '雕刻图案 / Logo')
 
   useEffect(() => {
     if (!props.active || lightbox || busy) return
@@ -280,13 +345,14 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
     setBeforeUrl(undefined); setCompareBefore(false)
     try {
       const [base, pattern] = await Promise.all([draftPhoto(refs.base), draftPhoto(refs.pattern)])
+      const effectiveBatch: CreativeBatchMode = isTextureOnly && (batchMode === 'suite' || batchMode === 'multi-color-sku') ? 'standard' : batchMode
       const result = await props.generate({
-        settings: normalizeLeatherSettings({ ...settings, ratio: '1:1' }),
-        batchMode,
-        ...(batchMode === 'suite' ? { suiteScenes } : {}),
-        ...(batchMode === 'multi-color-sku' ? { skuColors } : {}),
-        ...(batchMode === 'ab-compare' && compareModelA ? { compareModelA } : {}),
-        ...(batchMode === 'ab-compare' && compareModel ? { compareModel } : {}),
+        settings: normalizeLeatherSettings({ ...settings, ratio: isTextureOnly ? 'auto' : '1:1' }),
+        batchMode: effectiveBatch,
+        ...(effectiveBatch === 'suite' ? { suiteScenes } : {}),
+        ...(effectiveBatch === 'multi-color-sku' ? { skuColors } : {}),
+        ...(effectiveBatch === 'ab-compare' && compareModelA ? { compareModelA } : {}),
+        ...(effectiveBatch === 'ab-compare' && compareModel ? { compareModel } : {}),
         ...(base ? { subject: base } : {}),
         ...(pattern ? { craft: pattern } : {}),
       })
@@ -308,7 +374,7 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
       const baseDataUrl = await draftPhoto(baseUrl)
       if (!baseDataUrl) throw new Error('无法读取当前成品图，请重新选择')
       const result = await props.generate({
-        settings: normalizeLeatherSettings({ ...settings, ratio: '1:1', count: 1 }),
+        settings: normalizeLeatherSettings({ ...settings, ratio: isTextureOnly ? 'auto' : '1:1', count: 1 }),
         subject: baseDataUrl,
         reviseInstruction: instruction,
       })
@@ -354,18 +420,29 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
     setLightbox(false); setSelected(newDesign); setFinished(undefined)
     setSettings(defaultLeatherSettings); setRefs({}); setError(''); setIndex(0)
     setBeforeUrl(undefined); setCompareBefore(false); setReviseText('')
-    setBatchMode('standard'); setListingError(''); setShowBlueprint(false)
+    setBatchMode('standard'); setSuiteScenes(['rustic_wood', 'warm_stone', 'suitcase', 'flat_map']); setListingError(''); setShowBlueprint(false)
+    setShowTextureReplace(false); setShowAllColors(false); setShowBlankPicker(false)
     props.onSelectRecord?.('')
   }
 
   const handleRetrySlot = async (imageId: string): Promise<void> => {
-    if (!record || !props.retrySlot || retryingId) return
+    if (!record || !props.retrySlot || retryingId || redownloadingId) return
     setRetryingId(imageId); setError('')
     try {
       const next = await props.retrySlot(record.id, imageId)
       setFinished(next)
     } catch (caught) { setError(failure(caught)) }
     finally { setRetryingId('') }
+  }
+
+  const handleRedownloadSlot = async (imageId: string): Promise<void> => {
+    if (!record || !props.redownloadSlot || retryingId || redownloadingId) return
+    setRedownloadingId(imageId); setError('')
+    try {
+      const next = await props.redownloadSlot(record.id, imageId)
+      setFinished(next)
+    } catch (caught) { setError(failure(caught)) }
+    finally { setRedownloadingId('') }
   }
 
   const handleGenerateListing = async (): Promise<void> => {
@@ -537,22 +614,22 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
                       </figure>
                     )}
                   </div>
-                  <strong>图片已就绪 · 选好款式与场景即可出图</strong>
-                  <span>全系列纯激光深色烧灼雕刻（禁用烫金/烫银），直接拖入任意位置即可更换图片</span>
+                  <strong>{isTextureOnly ? '原图已就绪 · 已锁定摆放位置与场景' : '图片已就绪 · 选好工艺与场景即可出图'}</strong>
+                  <span>{isTextureOnly ? `仅将原图皮面上的雕刻重塑为真实「${material.engraveTone.label}」物理质感，背景、道具与摆放位置丝毫不动` : `当前工艺：${material.engraveTone.label} · 支持任意真皮制品，整页拖图即可更换`}</span>
                 </>
               ) : (
                 <>
                   <LeatherBlueprintPreview settings={settings} />
-                  <strong>直接拖入素皮胚 / 参考图或图案 Logo，一键生成 Etsy 激光雕刻主图</strong>
-                  <span>上方示意实时对应所选素胚款式、皮色与礼盒结构（款 A/B/C/D 一目了然）</span>
+                  <strong>{isTextureOnly ? '拖入已排好场景的皮革图，仅把雕刻/烫金/烫银质感做得更真实' : '拖入任意皮革素胚 / 参考图或图案 Logo，支持激光原色、金箔色、银箔色'}</strong>
+                  <span>{isTextureOnly ? '100% 锁定原图构图、摆放位置、礼盒道具与皮料颜色，只精修皮面雕刻真实感' : '不限品类（洗漱包 / 钥匙扣 / 钱包 / 托盘 / 行李牌 / 护照夹均可），上方实时对应工艺与结构'}</span>
                 </>
               )}
               <div className={css.pills}>
                 <span>{material.mode.label}</span>
-                <span>{material.product.label}</span>
-                <span>{material.display.label}</span>
-                <span>{material.scene.label}</span>
-                <span>纯激光烧灼 · 无烫金</span>
+                {!isTextureOnly && <span>{material.product.label}</span>}
+                {!isTextureOnly && <span>{material.display.label}</span>}
+                {!isTextureOnly && <span>{material.scene.label}</span>}
+                <span>{material.engraveTone.label}</span>
               </div>
             </div>
           )}
@@ -564,7 +641,9 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
               itemNoun="皮革成品"
               onSelect={i => { setCompareBefore(false); setShowBlueprint(false); setIndex(i) }}
               onRetrySlot={props.retrySlot ? id => { void handleRetrySlot(id) } : undefined}
+              onRedownloadSlot={props.redownloadSlot ? id => { void handleRedownloadSlot(id) } : undefined}
               retryingId={retryingId}
+              redownloadingId={redownloadingId}
               metaExtra={
                 <>
                   {pic ? <small title={metadataHint(pic.metadata)}>{metadataLabel(pic.metadata)}</small> : null}
@@ -626,7 +705,7 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
 
         <div className={css.formScroll}>
           <fieldset className={css.form} aria-label="皮革雕刻设置" disabled={submitting || revising}>
-            {/* 1. 工作模式 */}
+            {/* 1. 工作模式（素胚刻图 / 参考图改款 / 仅改雕刻质感） */}
             <div className={css.section}>
               <div className={css.modeTabs} role="group" aria-label="皮革创作模式">
                 {leatherModes.map(mode => (
@@ -644,126 +723,290 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
                   </button>
                 ))}
               </div>
+              {isTextureOnly && (
+                <div className={css.lockBanner} role="status">
+                  已锁定原图构图、摆放位置、背景与皮色，仅重塑皮革表面雕刻 / 金箔 / 银箔的真实物理质感。
+                </div>
+              )}
             </div>
 
-            {/* 2. 图片与雕刻文字 */}
+            {/* 2. 图片与雕刻内容：精修模式单主槽极简聚焦；常规模式双槽+可选刻字 */}
+            {isTextureOnly ? (
+              <div className={css.section}>
+                <div className={css.heading}>
+                  <h4><ImagePlus size={15} />上传待精修成品图</h4>
+                  <small>锁原图摆放与背景</small>
+                </div>
+                <div className={css.singleSlot}>
+                  <LeatherReferenceSlot
+                    kind="base"
+                    mode={settings.mode}
+                    src={refs.base}
+                    disabled={busy}
+                    onFiles={files => { void load('base', files) }}
+                    onRemove={() => { setRefs(prev => ({ ...prev, base: undefined })); setError('') }}
+                  />
+                </div>
+                {reading ? <small className={css.note}>正在读取图片…</small> : null}
+
+                {/* 仅在需要顺便换图/换字时展开，平时收起保持极简一屏 */}
+                <button
+                  type="button"
+                  className={css.disclosureBtn}
+                  aria-expanded={textureReplaceExpanded}
+                  onClick={() => setShowTextureReplace(v => !v)}
+                >
+                  <span>顺便替换原图上的图案或文字（可选）</span>
+                  <ChevronDown size={13} className={textureReplaceExpanded ? css.chevOpen : undefined} />
+                </button>
+                {textureReplaceExpanded && (
+                  <div className={css.disclosureBody}>
+                    <LeatherReferenceSlot
+                      kind="pattern"
+                      mode={settings.mode}
+                      src={refs.pattern}
+                      disabled={busy}
+                      onFiles={files => { void load('pattern', files) }}
+                      onRemove={() => { setRefs(prev => ({ ...prev, pattern: undefined })); setError('') }}
+                    />
+                    <label className={css.field}>
+                      <span>替换刻字（留空则保留原图文字与图案）</span>
+                      <input
+                        aria-label="激光雕刻文字"
+                        maxLength={80}
+                        value={settings.engravingText}
+                        placeholder="留空不改字，只提升原图图案真实质感"
+                        onChange={event => change({ engravingText: event.target.value })}
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className={css.section}>
+                <div className={css.heading}>
+                  <h4><ImagePlus size={15} />素材与图案</h4>
+                  <small>支持整页拖入</small>
+                </div>
+                <div className={css.pair}>
+                  {(['base', 'pattern'] as const).map(kind => (
+                    <LeatherReferenceSlot
+                      key={kind}
+                      kind={kind}
+                      mode={settings.mode}
+                      src={refs[kind]}
+                      disabled={busy}
+                      onFiles={files => { void load(kind, files) }}
+                      onRemove={() => { setRefs(prev => ({ ...prev, [kind]: undefined })); setError('') }}
+                    />
+                  ))}
+                </div>
+                {reading ? <small className={css.note}>正在读取图片…</small> : null}
+                <StudioFavoriteBar
+                  scope="leather"
+                  disabled={busy}
+                  slots={[
+                    { key: 'base', label: settings.mode === 'redesign' ? '参考图' : '素皮胚', src: refs.base },
+                    { key: 'pattern', label: '图案Logo', src: refs.pattern },
+                  ]}
+                  onApply={(slotKey, dataUrl) => {
+                    touched.current = true
+                    setRefs(prev => ({ ...prev, [slotKey]: dataUrl }))
+                    if (slotKey === 'base') {
+                      setSettings(prev => ({ ...prev, blankStyle: prev.mode === 'blank' ? 'follow_upload' : prev.blankStyle, color: 'keep' }))
+                    }
+                  }}
+                />
+                <label className={css.field}>
+                  <span>雕刻 / 烫印文字（可选）</span>
+                  <input
+                    aria-label="激光雕刻文字"
+                    maxLength={80}
+                    value={settings.engravingText}
+                    placeholder="例如：NORTHLINE、A|J、Emma（不填按图案雕刻）"
+                    onChange={event => change({ engravingText: event.target.value })}
+                  />
+                </label>
+              </div>
+            )}
+
+            {/* 3. 三种雕刻工艺颜色（1 排 3 按钮 + 激光深浅轻下拉，砍掉冗余第二排） */}
             <div className={css.section}>
               <div className={css.heading}>
-                <h4><ImagePlus size={15} />素材与图案（支持整页拖入）</h4>
+                <h4><Stamp size={15} />雕刻工艺</h4>
+                {primaryTone === 'laser' ? (
+                  <select
+                    className={css.inlineToneSelect}
+                    aria-label="激光原色深浅细调"
+                    value={settings.engraveTone}
+                    onChange={event => change({ engraveTone: event.target.value as LeatherSettings['engraveTone'] })}
+                  >
+                    <option value="auto">自动适配皮料</option>
+                    <option value="tonal_deboss">同色微凹（十字纹）</option>
+                    <option value="dark_burn">深色烧灼（疯马皮）</option>
+                  </select>
+                ) : (
+                  <small>{material.engraveTone.label}</small>
+                )}
               </div>
-              <div className={css.pair}>
-                {(['base', 'pattern'] as const).map(kind => (
-                  <LeatherReferenceSlot
-                    key={kind}
-                    kind={kind}
-                    mode={settings.mode}
-                    src={refs[kind]}
-                    disabled={busy}
-                    onFiles={files => { void load(kind, files) }}
-                    onRemove={() => { setRefs(prev => ({ ...prev, [kind]: undefined })); setError('') }}
-                  />
+              <div className={css.choice3} role="group" aria-label="雕刻工艺颜色">
+                {([
+                  { id: 'laser' as const, label: '激光雕刻原色', swatch: '#4a2d1b', hint: '无金属箔，真实物理凹刻（疯马皮深色烧灼 / 十字纹同色微凹）' },
+                  { id: 'gold_foil' as const, label: '金箔色', swatch: 'linear-gradient(135deg,#f5dc8f,#c79835 55%,#8f6517)', hint: '热压凹陷暖金金属箔（Gold Foil）' },
+                  { id: 'silver_foil' as const, label: '银箔色', swatch: 'linear-gradient(135deg,#f2f5f9,#b7c0cb 55%,#7c8592)', hint: '热压凹陷冷银铂金箔（Silver Foil）' },
+                ]).map(item => (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={css.craftBtn}
+                    aria-pressed={primaryTone === item.id}
+                    title={item.hint}
+                    onClick={() => change({
+                      engraveTone: item.id === 'laser'
+                        ? (primaryTone === 'laser' ? settings.engraveTone : 'auto')
+                        : item.id,
+                    })}
+                  >
+                    <i className={css.craftSwatch} style={{ background: item.swatch }} aria-hidden="true" />
+                    <span>{item.label}</span>
+                  </button>
                 ))}
               </div>
-              {reading ? <small className={css.note}>正在读取图片…</small> : null}
-              <StudioFavoriteBar
-                scope="leather"
-                disabled={busy}
-                slots={[
-                  { key: 'base', label: settings.mode === 'redesign' ? '参考图' : '素皮胚', src: refs.base },
-                  { key: 'pattern', label: '图案Logo', src: refs.pattern },
-                ]}
-                onApply={(slotKey, dataUrl) => {
-                  touched.current = true
-                  setRefs(prev => ({ ...prev, [slotKey]: dataUrl }))
-                  if (slotKey === 'base') {
-                    setSettings(prev => ({ ...prev, blankStyle: prev.mode === 'blank' ? 'follow_upload' : prev.blankStyle, color: 'keep' }))
-                  }
-                }}
-              />
-              <label className={css.field}>
-                <span>激光雕刻文字（可选）</span>
-                <input
-                  aria-label="激光雕刻文字"
-                  maxLength={80}
-                  value={settings.engravingText}
-                  placeholder="例如：NORTHLINE、J.D、Emma（不填则按上传图案雕刻）"
-                  onChange={event => change({ engravingText: event.target.value })}
-                />
-              </label>
+              {isTextureOnly && (
+                <>
+                  <div className={css.subBlock}>
+                    <div className={css.label}>
+                      <strong>雕刻立体感</strong>
+                      <small>{material.engraveDepth.label}</small>
+                    </div>
+                    <div className={css.choice3} role="group" aria-label="雕刻立体感深度">
+                      {leatherEngraveDepths.map(depth => (
+                        <button
+                          key={depth.id}
+                          type="button"
+                          className={css.depthBtn}
+                          aria-pressed={settings.engraveDepth === depth.id}
+                          title={depth.hint}
+                          onClick={() => change({ engraveDepth: depth.id })}
+                        >
+                          {depth.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className={css.subBlock}>
+                    <div className={css.quickHintRow}>
+                      {quickTextureHints.map(hint => (
+                        <button
+                          key={hint}
+                          type="button"
+                          className={css.miniHintChip}
+                          onClick={() => change({ notes: settings.notes ? `${settings.notes}，${hint}` : hint })}
+                        >
+                          + {hint}
+                        </button>
+                      ))}
+                    </div>
+                    <textarea
+                      aria-label="皮革补充要求"
+                      maxLength={400}
+                      rows={2}
+                      value={settings.notes}
+                      disabled={submitting || revising}
+                      placeholder="可选：补充质感细节，如“把盾牌线条再锐利些、保留全部背景道具”"
+                      onChange={event => change({ notes: event.target.value })}
+                    />
+                  </div>
+                </>
+              )}
             </div>
 
-            {/* 3. 产品款式、素胚结构与展示方式 */}
+            {/* 4. 产品款式、展示方式与素胚结构（紧凑合并，首屏一目了然） */}
+            {!isTextureOnly && (
             <div className={css.section}>
               <div className={css.heading}>
-                <h4><Stamp size={15} />款式与展示</h4>
+                <h4>产品款式</h4>
+                <div className={css.miniSeg} role="group" aria-label="皮革展示方式">
+                  {leatherDisplays.map(item => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={settings.display === item.id}
+                      title={item.hint}
+                      onClick={() => change({ display: item.id })}
+                    >
+                      {item.id === 'single' ? '单件' : '多色平铺'}
+                    </button>
+                  ))}
+                </div>
               </div>
-              <div className={css.choice3} role="group" aria-label="皮革产品款式">
+              <div className={css.choice2} role="group" aria-label="皮革产品款式">
                 {leatherProducts.map(item => (
                   <button key={item.id} type="button" aria-pressed={settings.product === item.id}
                     title={item.hint}
                     onClick={() => change({
                       product: item.id,
+                      ...(item.id === 'any_leather' ? { blankStyle: 'follow_upload' } : {}),
                       ...(item.id === 'travel_set' && settings.scene === 'rustic_wood' ? { scene: 'oak_giftbox' } : {}),
                     })}>
-                    {item.label}
+                    {PRODUCT_SHORT_LABELS[item.id]}
                   </button>
                 ))}
               </div>
 
+              {settings.product !== 'any_leather' && (
               <div className={css.subBlock}>
-                <div className={css.label}><strong>展示方式</strong></div>
-                <div className={css.choice2} role="group" aria-label="皮革展示方式">
-                  {leatherDisplays.map(item => (
-                    <button key={item.id} type="button" aria-pressed={settings.display === item.id}
-                      title={item.hint}
-                      onClick={() => change({ display: item.id })}>
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
+                {blankPickerCollapsed ? (
+                  <button
+                    type="button"
+                    className={css.disclosureBtn}
+                    aria-expanded={false}
+                    onClick={() => setShowBlankPicker(true)}
+                  >
+                    <span>素胚结构：<strong>{material.blankStyle.short}</strong>（自动锁上传实物）</span>
+                    <ChevronDown size={13} />
+                  </button>
+                ) : (
+                  <>
+                    <div className={css.label}>
+                      <strong>素胚结构</strong>
+                      {refs.base && settings.blankStyle === 'follow_upload' ? (
+                        <button type="button" className={css.inlineLinkBtn} onClick={() => setShowBlankPicker(false)}>收起</button>
+                      ) : (
+                        <small>{material.blankStyle.short}</small>
+                      )}
+                    </div>
+                    <div className={css.blankGrid} role="group" aria-label="素胚固定结构">
+                      {leatherBlankStyles.map(style => (
+                        <button
+                          key={style.id}
+                          type="button"
+                          className={css.blankBtn}
+                          aria-pressed={settings.blankStyle === style.id}
+                          title={style.hint}
+                          onClick={() => change({ blankStyle: style.id })}
+                        >
+                          <span className={css.blankIcon}><LeatherBlankGlyph id={style.id} /></span>
+                          <span>{style.short}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
               </div>
-
-              <div className={css.subBlock}>
-                <div className={css.label}><strong>刻痕色调</strong><small>{material.engraveTone.label}</small></div>
-                <div className={css.choice3} role="group" aria-label="激光刻痕色调">
-                  {leatherEngraveTones.map(item => (
-                    <button key={item.id} type="button" aria-pressed={settings.engraveTone === item.id}
-                      title={item.hint}
-                      onClick={() => change({ engraveTone: item.id })}>
-                      {item.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className={css.subBlock}>
-                <div className={css.label}><strong>素胚款式</strong><small>{material.blankStyle.short}</small></div>
-                <div className={css.blankGrid} role="group" aria-label="素胚固定结构">
-                  {leatherBlankStyles.map(style => (
-                    <button
-                      key={style.id}
-                      type="button"
-                      className={css.blankBtn}
-                      aria-pressed={settings.blankStyle === style.id}
-                      title={style.hint}
-                      onClick={() => change({ blankStyle: style.id })}
-                    >
-                      <span className={css.blankIcon}><LeatherBlankGlyph id={style.id} /></span>
-                      <span>{style.short}</span>
-                    </button>
-                  ))}
-                </div>
-              </div>
+              )}
             </div>
+            )}
 
-            {/* 4. 皮料颜色 */}
+            {/* 5. 皮料颜色（默认露出高频 8 色，一键展开全部 17 色） */}
+            {!isTextureOnly && (
             <div className={css.section}>
               <div className={css.heading}>
                 <h4><Palette size={15} />皮料颜色</h4>
                 <small>{settings.display === 'multi_color' ? `主推：${material.color.label}` : material.color.label}</small>
               </div>
               <div className={css.colorGrid} role="group" aria-label="皮料颜色">
-                {leatherColors.map(color => (
+                {displayedColors.map(color => (
                   <button
                     key={color.id}
                     type="button"
@@ -777,17 +1020,30 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
                     <span>{color.label}</span>
                   </button>
                 ))}
+                {!extraColorSelected && (
+                  <button
+                    type="button"
+                    className={css.colorMoreBtn}
+                    aria-expanded={showAllColors}
+                    onClick={() => setShowAllColors(v => !v)}
+                  >
+                    {showAllColors ? '收起' : `更多 ${extraColorCount} 色`}
+                    <ChevronDown size={11} className={showAllColors ? css.chevOpen : undefined} />
+                  </button>
+                )}
               </div>
             </div>
+            )}
 
-            {/* 5. 拍摄场景 */}
+            {/* 6. 拍摄场景 */}
+            {!isTextureOnly && (
             <div className={css.section}>
               <div className={css.heading}>
                 <h4>拍摄场景</h4>
-                <small>{material.scene.label}</small>
+                <small>{settings.display === 'multi_color' ? `${material.scene.label} · 仅展示多色平铺适用背景` : material.scene.label}</small>
               </div>
               <div className={css.sceneGrid} role="group" aria-label="皮革拍摄场景">
-                {leatherScenes.map(scene => (
+                {visibleScenes.map(scene => (
                   <button key={scene.id} type="button" className={css.sceneCard}
                     aria-pressed={settings.scene === scene.id}
                     onClick={() => change({ scene: scene.id })}>
@@ -831,11 +1087,12 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
                   rows={2}
                   value={settings.notes}
                   disabled={submitting || revising}
-                  placeholder="例如：多色平铺配焦糖棕+墨绿+酒红+深蓝；或图案缩小放在右下角"
+                  placeholder="例如：洗漱包右下角刻字母；或多色平铺配焦糖棕+墨绿+酒红+深蓝"
                   onChange={event => change({ notes: event.target.value })}
                 />
               </label>
             </div>
+            )}
           </fieldset>
         </div>
 
@@ -845,10 +1102,10 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
           <BatchModeBar
             mode={batchMode}
             onModeChange={setBatchMode}
-            suiteOptions={leatherScenes}
+            suiteOptions={isTextureOnly ? undefined : visibleScenes}
             suiteScenes={suiteScenes}
             onSuiteScenesChange={setSuiteScenes}
-            allowMultiColor
+            allowMultiColor={!isTextureOnly && settings.display !== 'multi_color'}
             skuColors={skuColors}
             onSkuColorsChange={setSkuColors}
             channels={props.channels}
@@ -888,16 +1145,20 @@ export function LeatherStudio(props: LeatherStudioProps): React.JSX.Element {
           )}
           <button type="button" className={css.primary} data-leather-generate="" onClick={() => { void submit() }} disabled={!canSubmit}>
             {pending
-              ? <><LoaderCircle size={17} className={css.spin} />{revising ? '正在修改皮革图…' : '正在激光雕刻生图…'}</>
-              : needsBaseForRedesign
-                ? <><ImagePlus size={16} />请先拖入一张参考图</>
+              ? <><LoaderCircle size={17} className={css.spin} />{revising ? '正在修改皮革图…' : isTextureOnly ? '正在精修雕刻质感…' : '正在生成皮革图…'}</>
+              : needsBaseForMode
+                ? <><ImagePlus size={16} />{isTextureOnly ? '请先拖入一张待精修原图' : '请先拖入一张参考图'}</>
+                : needsAnyLeatherSource
+                  ? <><ImagePlus size={16} />请上传任意皮具图或写明产品</>
                 : batchMode === 'suite'
                   ? <><Sparkles size={17} />一键出 {suiteScenes.length} 场景套图</>
                   : batchMode === 'multi-color-sku'
                     ? <><Sparkles size={17} />批量生成 {skuColors.length} 色 SKU</>
                     : batchMode === 'ab-compare'
                       ? <><Sparkles size={17} />双模型 A/B 对比 · 2 张</>
-                      : <><Sparkles size={17} />生成皮革雕刻 · {settings.count} 张</>}
+                      : isTextureOnly
+                        ? <><Sparkles size={17} />精修{material.engraveTone.short}质感 · {settings.count} 张</>
+                        : <><Sparkles size={17} />生成皮革{material.engraveTone.short} · {settings.count} 张</>}
           </button>
         </div>
       </aside>

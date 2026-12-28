@@ -47,6 +47,8 @@ export interface Stage {
   phase?: import('../protocol.ts').GenerationStage
   /** 超出并发上限时在队列中的 1-based 排队位次（仅查询时动态附加，不持久化）。 */
   queuePosition?: number
+  /** 上游已返回图片链接但拉取失败、宿主内存仍保留有效重下句柄时为 true（不持久化、不含链接）。 */
+  redownloadAvailable?: boolean
   attempts: number
   error?: string
   startedAt?: number

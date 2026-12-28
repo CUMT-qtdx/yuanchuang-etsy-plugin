@@ -1,5 +1,17 @@
-// 基于 27 张真实绣绷成品图、1688 仿木纹外框实拍及 1-12 号布料 / A-D 蝴蝶结色卡反推（v2）。
+// 基于 27 张真实绣绷成品图、多框组合墙面参考图、1688 仿木纹外框实拍及 1-12 号布料 / A-D 蝴蝶结色卡反推（v3）。
 // 色卡顺序与员工手中的 1 至 12 号布、A 至 D 款蝴蝶结一一对应，编号只用于选料。
+export const HOOP_RULES_VERSION = 'hoop_rules_v3'
+
+export const hoopDisplays = [
+  { id: 'single', label: '单个绣绷', hint: '聚焦单个绣绷作品实拍特写' },
+  { id: 'multi', label: '多框组合（一张多个）', hint: '上传几张主体图就在一张图里摆几个绣绷，有大有小、混搭全部 12 款真实底布' },
+] as const
+
+export const hoopSizeModes = [
+  { id: 'varied', label: '有大有小', hint: '大中小尺码有机错落排布（对标经典多框墙面）' },
+  { id: 'uniform', label: '大小统一', hint: '全部绣绷采用相近尺码整齐排布' },
+] as const
+
 export const hoopFabrics = [
   { id: 'light-blue', label: '浅蓝', base: '#bdcfe4', ink: '#9aafc6', weave: 'solid', words: 'soft powder-blue washed matte cotton-linen cloth with fine visible plain-weave threads, solid color with no pattern' },
   { id: 'brown', label: '棕色', base: '#694334', ink: '#482d22', weave: 'solid', words: 'warm deep cocoa-brown solid matte woven cotton-linen cloth with fine crisp weave texture and no pattern' },
@@ -14,6 +26,34 @@ export const hoopFabrics = [
   { id: 'mustard-stripe', label: '芥黄条纹', base: '#fff5dc', ink: '#dbac39', weave: 'stripe', words: 'fine narrow vertical mustard-ochre and warm ivory woven cotton ticking stripes running evenly top to bottom inside the hoop' },
   { id: 'light-blue-stripe', label: '浅蓝条纹', base: '#eff3f8', ink: '#8396ae', weave: 'stripe', words: 'fine narrow vertical faded denim-blue and crisp white woven cotton ticking stripes running straight top to bottom inside the hoop' },
 ] as const
+
+/** 多框组合底布混搭精选轮换顺序：条纹 / 格纹 / 纯色冷暖交替，让顾客一眼看到尽可能多的仓库实拍底布。 */
+export const MULTI_FABRIC_SHOWCASE_ORDER: ReadonlyArray<typeof hoopFabrics[number]['id']> = [
+  'light-blue-stripe',
+  'sage-plaid',
+  'natural',
+  'light-blue',
+  'pink-plaid',
+  'mustard-plaid',
+  'blue-stripe',
+  'pink-stripe',
+  'brown',
+  'mustard-stripe',
+  'green',
+  'brown-plaid',
+]
+
+export function pickMultiHoopFabrics(count: number, offset = 0): Array<typeof hoopFabrics[number]> {
+  const n = Math.max(1, Math.min(12, Math.trunc(count) || 1))
+  const list: Array<typeof hoopFabrics[number]> = []
+  const order = MULTI_FABRIC_SHOWCASE_ORDER
+  for (let i = 0; i < n; i++) {
+    const id = order[(i + offset) % order.length]!
+    const found = hoopFabrics.find(f => f.id === id) ?? hoopFabrics[i % hoopFabrics.length]!
+    list.push(found)
+  }
+  return list
+}
 
 export const hoopBows = [
   { id: 'floral', code: 'A', label: '碎花欧根纱', words: 'a delicate sheer ivory organza ribbon bow printed with tiny scattered watercolor pastel blossoms in soft pink, peach, butter-yellow, sage and baby blue; very light and semi-transparent so the top rim and cloth subtly show through' },
@@ -35,6 +75,22 @@ export const hoopScenes = [
 ] as const
 
 export type HoopSceneId = typeof hoopScenes[number]['id'] | 'custom'
+
+/** 多框组合（一张图放 2～9 个绣绷）物理允许的简洁背景：禁止单框专属的「窗边手持」「桌面木支架」「牛皮礼盒拍」。 */
+export const HOOP_MULTI_SCENE_IDS: ReadonlyArray<typeof hoopScenes[number]['id']> = [
+  'panel', 'nursery-wall', 'wood', 'linen', 'craft-flatlay',
+]
+
+export function isHoopSceneAllowedForDisplay(scene: HoopSceneId, display: HoopSettings['display']): boolean {
+  if (display !== 'multi' || scene === 'custom') return true
+  return (HOOP_MULTI_SCENE_IDS as readonly string[]).includes(scene)
+}
+
+export function hoopScenesForDisplay(display: HoopSettings['display']): ReadonlyArray<typeof hoopScenes[number]> {
+  return display === 'multi'
+    ? HOOP_MULTI_SCENE_IDS.map(id => hoopScenes.find(sc => sc.id === id)!).filter(Boolean)
+    : hoopScenes
+}
 
 export const hoopShapes = [
   { id: 'round', label: '圆形', words: 'a true circular hoop, perfectly round with equal width and height in straight-on view' },
@@ -61,7 +117,12 @@ export const hoopAccents = [
 ] as const
 
 export const hoopRatios = ['1:1', '4:5', '3:4'] as const
+
 export interface HoopSettings {
+  display: typeof hoopDisplays[number]['id']
+  fabricMix: boolean
+  hoopCount: number
+  sizeMix: typeof hoopSizeModes[number]['id']
   shape: typeof hoopShapes[number]['id']
   fabric: typeof hoopFabrics[number]['id']
   bow: typeof hoopBows[number]['id']
@@ -77,6 +138,7 @@ export interface HoopSettings {
 }
 
 export const defaultHoopSettings: HoopSettings = {
+  display: 'single', fabricMix: false, hoopCount: 1, sizeMix: 'varied',
   shape: 'oval', fabric: 'sage-plaid', bow: 'linen', style: 'cartoon',
   scene: 'wood', customScene: '', crop: 'auto', accent: 'plain', ratio: '1:1', name: '', notes: '', count: 1,
 }
@@ -89,12 +151,23 @@ function optionOf<T extends { id: string }>(options: readonly T[], id: unknown, 
 export function normalizeHoopSettings(value?: unknown): HoopSettings {
   const raw = value && typeof value === 'object' ? value as Record<string, unknown> : {}
   const defaults = defaultHoopSettings
+  const display = optionOf(hoopDisplays, raw.display, defaults.display).id
+  const rawHoopCount = typeof raw.hoopCount === 'number' && Number.isInteger(raw.hoopCount) ? raw.hoopCount : undefined
+  const hoopCount = display === 'multi'
+    ? (rawHoopCount && rawHoopCount >= 2 && rawHoopCount <= 9 ? rawHoopCount : 4)
+    : 1
+  const rawScene: HoopSceneId = raw.scene === 'custom' ? 'custom' : optionOf(hoopScenes, raw.scene, display === 'multi' ? 'panel' : 'wood').id
+  const scene: HoopSceneId = isHoopSceneAllowedForDisplay(rawScene, display) ? rawScene : 'panel'
   return {
+    display,
+    fabricMix: display === 'multi' ? raw.fabricMix !== false : false,
+    hoopCount,
+    sizeMix: optionOf(hoopSizeModes, raw.sizeMix, defaults.sizeMix).id,
     shape: optionOf(hoopShapes, raw.shape, defaults.shape).id,
     fabric: optionOf(hoopFabrics, raw.fabric, defaults.fabric).id,
     bow: optionOf(hoopBows, raw.bow, defaults.bow).id,
     style: optionOf(hoopStyles, raw.style, defaults.style).id,
-    scene: raw.scene === 'custom' ? 'custom' : optionOf(hoopScenes, raw.scene, 'wood').id,
+    scene,
     customScene: cleanText(raw.customScene, 300),
     crop: optionOf(hoopCrops, raw.crop, defaults.crop).id,
     accent: optionOf(hoopAccents, raw.accent, defaults.accent).id,
@@ -107,12 +180,14 @@ export function normalizeHoopSettings(value?: unknown): HoopSettings {
 export function hoopMaterials(input: Partial<HoopSettings>) {
   const s = normalizeHoopSettings(input)
   return {
+    display: optionOf(hoopDisplays, s.display, defaultHoopSettings.display),
+    sizeMix: optionOf(hoopSizeModes, s.sizeMix, defaultHoopSettings.sizeMix),
     shape: optionOf(hoopShapes, s.shape, defaultHoopSettings.shape),
     fabric: optionOf(hoopFabrics, s.fabric, defaultHoopSettings.fabric),
     bow: optionOf(hoopBows, s.bow, defaultHoopSettings.bow),
     style: optionOf(hoopStyles, s.style, defaultHoopSettings.style),
     scene: s.scene === 'custom'
-      ? { id: 'custom' as const, label: '自定义背景', hint: '按输入描述生成场景', words: `CAMERA & SETTING (USER-DEFINED PHOTOGRAPHY BACKGROUND): Photograph this single handmade embroidery hoop naturally placed or hung inside this user-requested real-world setting: ${JSON.stringify(s.customScene || 'warm natural sunlit handmade studio tabletop')}. Match natural daylight direction, soft contact shadows and realistic surface perspective; keep the hoop frame, cloth, bow and needle-felted wool artwork 100% faithful without adding unrelated clutter.` }
+      ? { id: 'custom' as const, label: '自定义背景', hint: '按输入描述生成场景', words: `CAMERA & SETTING (USER-DEFINED PHOTOGRAPHY BACKGROUND): Photograph this handmade embroidery hoop setup naturally placed or hung inside this user-requested real-world setting: ${JSON.stringify(s.customScene || 'warm natural sunlit handmade studio tabletop')}. Match natural daylight direction, soft contact shadows and realistic surface perspective; keep the hoop frame, cloth, bow and needle-felted wool artwork 100% faithful without adding unrelated clutter.` }
       : optionOf(hoopScenes, s.scene, 'wood'),
     crop: optionOf(hoopCrops, s.crop, defaultHoopSettings.crop),
     accent: optionOf(hoopAccents, s.accent, defaultHoopSettings.accent),
@@ -122,7 +197,78 @@ export function hoopMaterials(input: Partial<HoopSettings>) {
 export function hoopTitle(input: Partial<HoopSettings>): string {
   const s = normalizeHoopSettings(input), m = hoopMaterials(s)
   const subject = s.name || Array.from(s.notes).slice(0, 14).join('')
+  if (s.display === 'multi') {
+    const fabricTag = s.fabricMix ? '多底布混搭' : m.fabric.label
+    return [subject, `${s.hoopCount}框组合绣绷`, fabricTag, m.style.label].filter(Boolean).join(' · ')
+  }
   return [subject, m.fabric.label + m.shape.label + '绣绷', m.style.label].filter(Boolean).join(' · ')
+}
+
+/** 为多框组合自动分配「有大有小」三档自然尺码标签（大框居中视觉重心，中小框自然错落环绕）。 */
+function variedSizeTier(index: number, total: number): string {
+  if (total === 2) return index === 0 ? 'Large hero (~18cm)' : 'Medium companion (~13cm)'
+  if (total === 3) return ['Large hero (~18cm)', 'Medium (~14cm)', 'Small accent (~10cm)'][index]!
+  const pattern = ['Large hero (~19cm)', 'Small accent (~10cm)', 'Medium (~14cm)', 'Large (~18cm)', 'Small (~11cm)', 'Medium (~15cm)', 'Small (~10cm)', 'Medium (~14cm)', 'Small (~10cm)']
+  return pattern[index % pattern.length]!
+}
+
+function multiHoopSceneWords(s: HoopSettings, m: ReturnType<typeof hoopMaterials>, n: number): string {
+  if (s.scene === 'custom') return m.scene.words
+  switch (s.scene) {
+    case 'panel':
+      return `CAMERA & SETTING (BENCHMARK CLEAN MULTI-HOOP GALLERY WALL): Straight-on, crisp, ultra-clean candid smartphone photograph of all ${n} hoops hanging neatly together on a bright whitewashed vertical shiplap / tongue-and-groove wooden wall with subtle authentic vertical plank seams. Soft, even natural side-window daylight casting delicate realistic rim shadows underneath each hoop; completely simple, serene, clutter-free wall background.`
+    case 'nursery-wall':
+      return `CAMERA & SETTING (MINIMALIST NURSERY GALLERY WALL): Clean straight-on natural-light Etsy nursery decor photograph of all ${n} hoops hung together in a neat organic cluster against a plain matte warm-cream / off-white nursery bedroom wall. Keep the wall spacious, calm and ultra-clean with zero extra clutter.`
+    case 'wood':
+      return `CAMERA & SETTING (CLEAN RUSTIC WOOD FLAT-LAY): Straight-down overhead candid smartphone photograph of all ${n} hoops arranged flat together on warm natural oak / walnut wooden planks with clear breathing space between rims, soft side-window daylight and gentle contact shadows; zero extra props.`
+    case 'linen':
+      return `CAMERA & SETTING (CLEAN NATURAL LINEN FLAT-LAY): Straight-down overhead candid smartphone photograph of all ${n} hoops arranged neatly together on softly creased off-white / pale oatmeal cotton-linen cloth with generous spacing between rims and gentle natural daylight shadows; completely simple, clutter-free background.`
+    case 'craft-flatlay':
+      return `CAMERA & SETTING (ARTISAN CRAFT TABLE MULTI-HOOP FLAT-LAY): Straight-down overhead candid artisan photograph of all ${n} hoops arranged neatly together on warm pale oatmeal linen cloth with clear spacing between rims; tuck ONLY ultra-restrained craft accents neatly in the far outer corners (well clear of every hoop): one tiny vintage brass embroidery scissors and two small tufts of natural matte wool roving. Soft diffused natural window daylight.`
+    default:
+      return `CAMERA & SETTING (SIMPLE AUTHENTIC MULTI-HOOP DISPLAY): Clean, uncluttered straight-on or overhead candid smartphone photograph presenting all ${n} hoops together clearly in frame against a very simple bright neutral surface (${m.scene.label} tone), with soft even natural window daylight, gentle realistic contact shadows, and zero distracting props.`
+  }
+}
+
+function multiHoopPrompt(s: HoopSettings, m: ReturnType<typeof hoopMaterials>, hasCraftReference: boolean, hasSubject: boolean): string {
+  const n = Math.max(2, Math.min(9, s.hoopCount))
+  const hasBow = s.bow !== 'none'
+  const assignedFabrics = s.fabricMix ? pickMultiHoopFabrics(n) : Array.from({ length: n }, () => m.fabric)
+  const slotLines = assignedFabrics.map((fab, idx) => {
+    const sizeSpec = s.sizeMix === 'varied' ? variedSizeTier(idx, n) : 'Consistent medium (~14cm)'
+    const subjectRef = hasSubject ? `Subject #${idx + 1} from Image 1` : `distinct motif #${idx + 1}`
+    return `- Hoop #${idx + 1} [${sizeSpec}]: ${subjectRef} needle-felted onto ${fab.label} (${fab.words}).`
+  })
+  const darkCloth = !s.fabricMix && ['brown', 'green', 'brown-plaid'].includes(s.fabric)
+
+  return [
+    `Create ONE authentic, clean, simple candid smartphone product photograph (aspect ratio ${s.ratio}) showcasing EXACTLY ${n} separate handmade needle-felted wool embroidery hoops arranged together as ONE cohesive multi-hoop collection (matching the crisp, authentic Etsy nursery gallery wall aesthetic).`,
+    hasSubject
+      ? `MULTI-SUBJECT REFERENCE SHEET (STRICT 1-TO-1 MAPPING — EXACTLY ${n} HOOPS): Image 1 is a clean numbered reference board displaying ${n} individual uploaded subjects labeled #1 through #${n}. Create EXACTLY ${n} separate embroidery hoops—ONE dedicated hoop per numbered subject (#1 through #${n}), faithfully preserving each subject’s exact animal/character identity, pose, ear shape, markings and colors as shallow flat-to-low-relief needle-felted wool punched directly into its cloth. Do NOT drop any subject, do NOT duplicate any subject, do NOT invent extra hoops beyond ${n}, and NEVER write or stitch the helper numbers (#1..#${n}) into the photograph!`
+      : `MULTI-HOOP SUBJECTS: Create EXACTLY ${n} distinct, harmonious handmade needle-felted wool motifs guided by the user description below.`,
+    hasCraftReference
+      ? `CRAFT TEXTURE SAMPLE — Image ${hasSubject ? '2' : '1'} is a craft reference ONLY. Match its authentic shallow needle-felted wool thickness (2–5mm), matte fuzzy fiber edges and candid maker photography feel. Do NOT copy its animal, fabric, or background.`
+      : '',
+    s.notes ? `USER DESIGN NOTES (apply visually across the hoop set, never print as text): ${JSON.stringify(s.notes)}.` : '',
+    s.sizeMix === 'varied'
+      ? `MULTI-HOOP LAYOUT & VARIED SIZES (CRITICAL — ORGANIC MIXED SIZES "有大有小"): Arrange all ${n} hoops in a natural, airy, organically staggered gallery-wall cluster with visibly varied large, medium, and small hoop diameters (2–3 larger hero hoops anchoring the middle balanced by medium and petite accent hoops around them—NOT a rigid uniform grid!). Leave clean, realistic spacing between every hoop rim so ZERO hoops overlap, and leave generous clean background margin around the entire cluster so NO hoop is cropped.`
+      : `MULTI-HOOP LAYOUT (BALANCED UNIFORM SIZES): Arrange all ${n} hoops of consistent medium size neatly with clean even breathing room between rims and comfortable outer background margins, zero overlapping or cropped rims.`,
+    'PER-HOOP SIZE & REAL STORE GROUND FABRIC ASSIGNMENT (STRICT — USE ONLY THESE REAL STOCKED FABRICS):',
+    ...slotLines,
+    s.fabricMix
+      ? `MAXIMUM REAL FABRIC VARIETY: Because customers want to see as many real store fabric styles at a glance as possible, strictly keep EVERY hoop’s assigned ground fabric distinct as listed above (mixing our exact stocked solids, woven gingham/tartan plaids, and vertical ticking stripes). Stretch each cloth drum-tight with crisp visible cotton/linen threads; NEVER invent unstocked floral/polka-dot prints or shiny fabrics.`
+      : `UNIFIED GROUND FABRIC: Use ${m.fabric.words} stretched drum-tight inside all ${n} hoops.`,
+    `CORE CRAFT TECHNIQUE (CRITICAL): Every single hoop displays flat-to-low-relief needle-felted wool punched directly INTO its woven ground cloth (only 2–5mm soft organic relief, matte raw wool fibers softly blending into the fabric weave)—NEVER 3D protruding plush toys, NEVER glossy CGI, NEVER flat digital stickers.`,
+    m.style.words,
+    m.crop.words,
+    `EXACT WHOLESALE HOOP FRAMES (ALL ${n} HOOPS): Every hoop uses ${m.shape.words} in the exact flexible vintage faux-wood rubber/resin display rim (slender rounded tubular warm caramel-brown wood-grain rim with high-contrast dark brown swirling wood-grain texture, NOT bamboo with a side tension screw).${hasBow ? ` At 12 o’clock on each hoop, tie one proportionally scaled ${m.bow.words} snugly and flush over the top rim apex completely covering the metal hanger.` : ` At 12 o’clock on every single hoop, leave the small ornate antique-brass D-ring hanging loop completely bare, clean, and fully visible right above the top wooden rim—NO ribbons, bows, twine or strings anywhere.`}`,
+    m.accent.words,
+    s.name
+      ? `HAND-STITCHED NAME: If appropriate on the main hero hoop, subtly hand-embroider ${JSON.stringify(s.name)} in fine ${darkCloth ? 'warm ivory' : 'charcoal-black'} cursive cotton thread. No other random text anywhere.`
+      : 'NO TEXT: Do NOT add any numbers (#1, #2...), names, captions, watermarks or labels anywhere in the photo.',
+    multiHoopSceneWords(s, m, n),
+    'PHOTOGRAPHY AUTHENTICITY: Unpolished, crisp natural-daylight smartphone photograph taken straight-on by a real handmade studio—true-to-life matte wool fibers, crisp woven cloth grain across every hoop, realistic subtle rim shadows, very simple clean background, ZERO watermarks or graphic collages.',
+  ].filter(Boolean).join('\n')
 }
 
 /** 主图决定图案。第二张只提供针毡做法，布料、框、蝴蝶结和拍摄环境始终由控件决定。 */
@@ -130,6 +276,9 @@ export function hoopPrompt(input: Partial<HoopSettings>, hasCraftReference = fal
   const s = normalizeHoopSettings(input), m = hoopMaterials(s)
   if (!hasSubject && !s.notes) throw new Error('请上传主体图，或写下想做的图案')
   if (s.scene === 'custom' && !s.customScene?.trim()) throw new Error('选择「自定义背景」后，请填写想拍摄的背景描述')
+  if (s.display === 'multi') {
+    return multiHoopPrompt(s, m, hasCraftReference, hasSubject)
+  }
   const darkCloth = ['brown', 'green', 'brown-plaid'].includes(s.fabric)
   const hasBow = s.bow !== 'none'
   return [
@@ -159,18 +308,21 @@ export function hoopPrompt(input: Partial<HoopSettings>, hasCraftReference = fal
   ].filter(Boolean).join('\n')
 }
 
-/** 基于当前绣绷成品图做局部精修，严格锁定原有仿木纹框、底布、蝴蝶结（或无蝴蝶结）和浅浮雕针毡工艺，只改用户要求的细节。 */
+/** 基于当前绣绷成品图做局部精修，严格锁定原有仿木纹框、底布、蝴蝶结（或无蝴蝶结）、多框数量与浅浮雕针毡工艺，只改用户要求的细节。 */
 export function hoopRevisePrompt(input: Partial<HoopSettings>, instruction: string): string {
   const s = normalizeHoopSettings(input), m = hoopMaterials(s)
   const edit = cleanText(instruction, 400)
   if (!edit) throw new Error('请写下想修改的细节')
-  const darkCloth = ['brown', 'green', 'brown-plaid'].includes(s.fabric)
+  const darkCloth = !s.fabricMix && ['brown', 'green', 'brown-plaid'].includes(s.fabric)
   const hasBow = s.bow !== 'none'
+  const multiNote = s.display === 'multi'
+    ? `Keep ALL ${s.hoopCount} hoops, their varied sizes, staggered arrangement and distinct stocked ground fabrics from Image 1 intact—`
+    : ''
   return [
     'LOCAL REFINEMENT OF AN EXISTING HANDMADE NEEDLE-FELTED HOOP PHOTOGRAPH (Image 1).',
-    `Keep the overall composition, camera angle, natural daylight smartphone photography feel, 1688 vintage patterned faux-wood embroidery hoop rim, woven ground fabric, ${hasBow ? 'top ribbon bow tied flush on the 12 o\'clock rim apex completely hiding all brass hanger hardware (zero metal visible above or below the knot)' : 'clean bare exposed antique-brass D-ring hanger with NO bow'}, background setting, and flat-to-low-relief matte needle-felted wool painting texture from Image 1 intact—change ONLY what the user explicitly requests below.`,
+    `${multiNote}Keep the overall composition, camera angle, natural daylight smartphone photography feel, 1688 vintage patterned faux-wood embroidery hoop rim(s), woven ground fabric(s), ${hasBow ? 'top ribbon bow(s) tied flush on the 12 o\'clock rim apex completely hiding all brass hanger hardware (zero metal visible above or below the knot)' : 'clean bare exposed antique-brass D-ring hanger(s) with NO bow'}, background setting, and flat-to-low-relief matte needle-felted wool painting texture from Image 1 intact—change ONLY what the user explicitly requests below.`,
     `USER REVISION REQUEST: ${JSON.stringify(edit)}.`,
-    `LOCKED MATERIAL BASELINE (unless the revision request explicitly asks to change it): ${m.shape.label} hoop (${m.shape.words}); ground cloth ${m.fabric.words}; ${hasBow ? `top bow ${m.bow.words} tied snugly and flush directly on the 12 o'clock wooden rim apex, 100% concealing both the brass hanger ring and lower brass stem with zero visible metal` : 'NO bow or ribbon, bare exposed antique-brass D-ring hanger at 12 o\'clock'}; ${m.style.id === 'realistic' ? 'shallow low-relief realistic wool painting' : 'flat-to-low-relief naive nursery wool appliqué'}; any hand-stitched text uses fine ${darkCloth ? 'warm ivory' : 'charcoal-black'} cotton cursive backstitch.`,
+    `LOCKED MATERIAL BASELINE (unless the revision request explicitly asks to change it): ${m.shape.label} hoop (${m.shape.words}); ${s.display === 'multi' && s.fabricMix ? 'distinct real store fabrics across the hoops' : `ground cloth ${m.fabric.words}`}; ${hasBow ? `top bow ${m.bow.words} tied snugly and flush directly on the 12 o'clock wooden rim apex, 100% concealing both the brass hanger ring and lower brass stem with zero visible metal` : 'NO bow or ribbon, bare exposed antique-brass D-ring hanger at 12 o\'clock'}; ${m.style.id === 'realistic' ? 'shallow low-relief realistic wool painting' : 'flat-to-low-relief naive nursery wool appliqué'}; any hand-stitched text uses fine ${darkCloth ? 'warm ivory' : 'charcoal-black'} cotton cursive backstitch.`,
     'STRICT QUALITY RULES: Every wool surface stays genuinely matte and needle-punched flat into the woven cloth (2–6mm relief, never a glossy 3D plush toy). Preserve crisp woven cloth threads, embossed faux-wood grain, natural soft shadows and authentic maker-photo realism. No watermarks, no split comparisons, no extra unintended text.',
   ].join('\n')
 }

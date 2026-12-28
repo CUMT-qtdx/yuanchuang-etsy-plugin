@@ -449,7 +449,7 @@ export const zh = {
   'diagnostics.copied': '已复制',
   'diagnostics.clear': '清空',
   'diagnostics.empty': '暂无记录。生成失败后，这里会记录请求地址、HTTP 状态、网络错误码与上游响应。',
-  'diagnostics.hint': '记录仅保存在本机内存中，密钥已脱敏，可直接复制粘贴到 issue。',
+  'diagnostics.hint': '记录已脱敏保存在本机（最多 200 条，重启不丢失），可直接复制粘贴排查问题。',
   'diagnostics.response': '上游响应',
   'diagnostics.requestLabel': '请求内容',
   'diagnostics.exactUrl': '完整 URL',

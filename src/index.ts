@@ -326,7 +326,7 @@ import { installFromArchive, installFromUrl, knownSkillUrl, listLibrary, listLoc
 import { applySkillConfigSteps, asConfigDict, configNote, configView, missingFields, parseSkillConfigManifest, readSkillConfigFile, skillConfigKey, valuesFor, type SkillConfigDeclaration, type SkillConfigIssue, type SkillConfigStore } from './skill-config.ts'
 import { recipeFor } from './skill-config-recipes.ts'
 import { EDITABLE_PPT_SKILL, type ExternalSkillSummary } from './skills-catalog.ts'
-import { redactDiagnosticText } from './diagnostics-store.ts'
+import { configureDiagnosticsPersistence, flushDiagnosticsPersistence, redactDiagnosticText } from './diagnostics-store.ts'
 import { PptRuntime } from './ppt-runtime.ts'
 import { canvasStore } from './canvas-store.ts'
 import { imageGenLanguageOf, interpolate } from './locale-tables.ts'
@@ -341,7 +341,7 @@ export const inject = ['webServer', 'systemPrompt', 'commands']
 // contract only requires name / inject / Config / apply.
 export { makeRoutes } from './routes.ts'
 export { SubscriptionManager, vendorOf, subscriptionOauthRef } from './subscription/manager.ts'
-export { generateImage, ImageGenError } from './engine.ts'
+export { generateImage, ImageGenError, redownloadResultImage } from './engine.ts'
 export { promptCharLimit } from './model-catalog.ts'
 export { analyzeLayers, normalizeLayerPlan, MAX_LAYER_IMAGE_BYTES } from './layer-analyzer.ts'
 export { ImageGenerationRuntime } from './generation-runtime.ts'
@@ -366,7 +366,7 @@ export { recipeFor, recipeNames } from './skill-config-recipes.ts'
 export { isZipDirectory, readZipDirectory, readZipEntry } from './zip.ts'
 export { canvasStore, isBlockedFileName, fileKindOf, MAX_CANVAS_FILE_BYTES, mimeFromFileName, safeFileName } from './canvas-store.ts'
 export { checkForUpdate, clearUpdateCache, compareVersions, CURRENT_VERSION, installUpdate, profileFromProcess, updateInstallTarget } from './updater.ts'
-export { clearDiagnostics, listDiagnostics, networkErrorFields, redactDiagnosticText, recordDiagnostic, DIAGNOSTIC_MAX, type DiagnosticEntry } from './diagnostics-store.ts'
+export { clearDiagnostics, configureDiagnosticsPersistence, flushDiagnosticsPersistence, listDiagnostics, networkErrorFields, redactDiagnosticText, recordDiagnostic, DIAGNOSTIC_MAX, type DiagnosticEntry } from './diagnostics-store.ts'
 
 /** The branded settings namespace of this plugin (the card edits it). */
 export const ImageGenSettingsNamespace = settingsNamespaceCompat(IMAGEGEN_SETTINGS_NAMESPACE)
@@ -706,6 +706,7 @@ export function apply(ctx: Context, config?: Config): (() => void) | void {
   const resolve = (): EffectiveConfig => {
     const value = unwrapConfig(current())
     setImageDataRoot(value.localStoragePath)
+    configureDiagnosticsPersistence(path.join(imageDataRoot(), 'diagnostics.json'))
     let channels = normalizeChannels(value.channels)
     // Settings scopes are deep-frozen by the host. Legacy migration adds the
     // synthesized default-channel secret, so always work on a detached copy.

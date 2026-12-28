@@ -6,6 +6,18 @@
   background: #f9f6ef;
   border: 1px dashed #ddd4c6;
 }
+.favEmptyLine {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  background: #f9f6ef;
+  border: 1px dashed #e2d9cb;
+  font-size: 11px;
+  color: #7a837c;
+}
+.favEmptyLine svg { color: #1d4d3e; flex: none }
 .favHead {
   display: flex;
   align-items: center;
@@ -168,6 +180,15 @@
   background: #fef2f0 !important;
   border-color: #efb8b0 !important;
   color: #b42318 !important;
+}
+.slotRedownloadMini {
+  padding: 2px 7px !important;
+  font-size: 10.5px !important;
+  font-weight: 600 !important;
+  border-radius: 999px !important;
+  background: #eaf3ee !important;
+  border-color: #9dc5b1 !important;
+  color: #174c38 !important;
 }
 .slotMeta {
   display: flex;

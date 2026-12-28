@@ -267,35 +267,168 @@
   scrollbar-width: thin;
   padding: 12px 16px 14px;
 }
-.form { display: grid; gap: 14px }
-.section { display: grid; gap: 8px }
-.section + .section { padding-top: 12px; border-top: 1px dashed var(--l-line) }
+.form { display: grid; gap: 11px }
+.section { display: grid; gap: 7px }
+.section + .section { padding-top: 10px; border-top: 1px dashed var(--l-line) }
 .heading { display: flex; align-items: center; justify-content: space-between; gap: 8px }
 .heading h3, .heading h4 { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 700; color: var(--l-ink) }
 .heading h4 svg, .heading h3 svg { color: var(--l-green) }
 
 .modeTabs {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
   padding: 3px;
   border-radius: 11px;
   background: var(--l-subtle);
   border: 1px solid var(--l-line);
 }
 .studio .modeTabs button {
-  padding: 6px 10px;
-  font-size: 12.5px;
+  padding: 6px 5px;
+  font-size: 11.5px;
   font-weight: 600;
   border: 0;
   border-radius: 8px;
   background: transparent;
   color: var(--l-muted);
+  white-space: nowrap;
 }
 .studio .modeTabs button[aria-pressed=true] {
   background: var(--l-green);
   color: #fff;
   box-shadow: 0 2px 6px rgba(29, 77, 62, 0.22);
+}
+.lockBanner {
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: #edf6f1;
+  border: 1px solid #bfdacc;
+  color: #174c38;
+  font-size: 11.5px;
+  line-height: 1.45;
+}
+.studio .craftBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 7px 5px;
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.craftSwatch {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1px solid rgba(0, 0, 0, 0.2);
+  flex: none;
+}
+.subToneRow {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+.studio .subToneBtn {
+  padding: 4px 5px;
+  font-size: 11px;
+  border-radius: 7px;
+  color: var(--l-muted);
+  background: var(--l-canvas);
+  white-space: nowrap;
+}
+.studio .subToneBtn[aria-pressed=true] {
+  border-color: var(--l-green);
+  background: var(--l-picked);
+  color: var(--l-green);
+  font-weight: 600;
+}
+.studio .inlineToneSelect {
+  padding: 2px 7px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--l-green);
+  background: var(--l-picked);
+  border-color: color-mix(in srgb, var(--l-green) 30%, var(--l-line));
+  border-radius: 999px;
+}
+.singleSlot { display: grid }
+.singleSlot .upload { min-height: 82px; padding: 11px 13px }
+.studio .disclosureBtn {
+  width: 100%;
+  justify-content: space-between;
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--l-muted);
+  background: var(--l-canvas);
+  border-style: dashed;
+}
+.studio .disclosureBtn strong { color: var(--l-ink); font-weight: 600 }
+.disclosureBody {
+  display: grid;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--l-canvas);
+  border: 1px solid var(--l-line);
+}
+.chevOpen { transform: rotate(180deg) }
+.studio .depthBtn {
+  padding: 5px 6px;
+  font-size: 11.5px;
+  font-weight: 600;
+  background: var(--l-canvas);
+}
+.quickHintRow { display: flex; flex-wrap: wrap; gap: 5px }
+.studio .miniHintChip {
+  padding: 3px 8px;
+  font-size: 11px;
+  border-radius: 999px;
+  background: var(--l-subtle);
+  border-color: transparent;
+  color: var(--l-muted);
+}
+.studio .miniHintChip:hover:not(:disabled) {
+  background: var(--l-picked);
+  color: var(--l-green);
+  border-color: color-mix(in srgb, var(--l-green) 32%, transparent);
+}
+.miniSeg {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--l-subtle);
+  border: 1px solid var(--l-line);
+}
+.studio .miniSeg button {
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--l-muted);
+}
+.studio .miniSeg button[aria-pressed=true] {
+  background: var(--l-green);
+  color: #fff;
+}
+.studio .inlineLinkBtn {
+  padding: 1px 6px;
+  font-size: 11px;
+  border: 0;
+  background: transparent;
+  color: var(--l-green);
+}
+.studio .colorMoreBtn {
+  padding: 4px 8px;
+  font-size: 11px;
+  border-radius: 999px;
+  border-style: dashed;
+  background: transparent;
+  color: var(--l-green);
+  gap: 3px;
 }
 
 .pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
@@ -425,7 +558,7 @@
   position: relative;
   display: block;
   width: 100%;
-  height: 66px;
+  height: 58px;
   border-radius: 7px;
   overflow: hidden;
   background: #efeae0;

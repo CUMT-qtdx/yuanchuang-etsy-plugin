@@ -2,6 +2,7 @@
 
 import { randomUUID } from 'node:crypto'
 import type { GenerateRequest, GenerateResult, GenerationStage, GenerationTask, GenerationTaskSummary } from './protocol.ts'
+import { rememberRecoverableDownload } from './result-download.ts'
 
 export type GenerationTaskListener = (task: GenerationTask) => void
 
@@ -142,6 +143,10 @@ export class GenerationTaskQueue {
       }
     } catch (error) {
       if (this.tasks.find(item => item.id === task.id)?.status !== 'cancelled') {
+        const recoverable = (error as { recoverableDownload?: { url: string; apiUrl: string; apiKey: string; channelName?: string } } | null)?.recoverableDownload
+        if (recoverable && typeof recoverable.url === 'string' && recoverable.url !== '') {
+          rememberRecoverableDownload(`task:${task.id}`, recoverable)
+        }
         task.status = 'failed'
         task.error = error instanceof Error ? error.message : String(error)
         task.finishedAt = Date.now()

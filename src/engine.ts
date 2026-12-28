@@ -13,6 +13,7 @@ import { detectImageMime } from './image-format.ts'
 import { MAX_PRODUCT_IMAGE_BYTES } from './image-limits.ts'
 import { modelFamily, promptCharLimit } from './model-catalog.ts'
 import { bodyByteLength, excerptOf, networkErrorFields, readResponseExcerpt, readResponseText, recordDiagnostic, type DiagnosticPhase } from './diagnostics-store.ts'
+import { downloadResultImageBuffer, isUsingMockedFetch, ResultDownloadError } from './result-download.ts'
 
 /** The upstream credentials the panel's settings card configures. */
 export interface UpstreamConfig {
@@ -30,15 +31,26 @@ export interface UpstreamConfig {
   channelName?: string
 }
 
+/** 可用于宿主内存短期「免费重下原图」的内部凭据句柄（绝不落盘、绝不返回前端）。 */
+export interface RecoverableDownloadHandle {
+  url: string
+  apiUrl: string
+  apiKey: string
+  channelName?: string
+}
+
 /** A generation failure with a user-presentable message. */
 export class ImageGenError extends Error {
   /** Stable wire code. */
   readonly code: string
+  /** 若上游已返回图片链接但拉取失败，附带仅供宿主内存暂存的零费用重下句柄。 */
+  readonly recoverableDownload?: RecoverableDownloadHandle
 
-  constructor(message: string, code = 'generate-failed') {
+  constructor(message: string, code = 'generate-failed', recoverableDownload?: RecoverableDownloadHandle) {
     super(message)
     this.name = 'ImageGenError'
     this.code = code
+    this.recoverableDownload = recoverableDownload
   }
 }
 
@@ -541,18 +553,73 @@ async function normalizeItem(
 }
 
 // 对模型已返回的成图链接做安全重试（仅重取原图链接，绝不重新提交付费生图）；
-// 覆盖全部协议与四工作台，避免单次图床流传输卡住直接抛出原始英文 TimeoutError。
+// 真实运行环境采用工业级流式下载器（多 IP 轮换 + 25s 建连 + 25s 无数据保活 + HTTP Range 断点续传 + 自动系统代理兜底）；
+// 若测试注入了 mock globalThis.fetch，则保持兼容的 fetch 重试链路。
 async function fetchResultImage(
   item: Record<string, unknown>,
   upstream: UpstreamConfig,
   signal?: AbortSignal,
-  options: { totalTimeoutMs?: number; errorCode?: string } = {},
+  options: { totalTimeoutMs?: number; errorCode?: string; requireHttps?: boolean } = {},
 ) {
   if (typeof item.url !== 'string' || item.url.startsWith('data:')) return normalizeItem(item, upstream, signal)
+  const rawUrl = item.url
   const totalBudget = options.totalTimeoutMs ?? IMAGE_FETCH_TIMEOUT_MS
+  const revisedPrompt = typeof item.revised_prompt === 'string' ? item.revised_prompt : undefined
+
+  if (!isUsingMockedFetch()) {
+    try {
+      const downloaded = await downloadResultImageBuffer(rawUrl, {
+        apiUrl: upstream.apiUrl,
+        apiKey: upstream.apiKey,
+        signal,
+        totalTimeoutMs: totalBudget,
+        requireHttps: options.requireHttps,
+        onAttemptFailure: info => {
+          recordDiagnostic({
+            phase: 'fetch-result',
+            channel: upstream.channelName?.trim() || '默认渠道',
+            model: '',
+            mode: info.usedProxy ? 'result-proxy' : 'result',
+            url: info.url,
+            method: 'GET',
+            status: info.status,
+            errorCode: info.errorCode,
+            failureCode: info.status ? 'image-fetch-http' : 'image-fetch-failed',
+            message: info.message,
+            bodyExcerpt: info.bodyExcerpt,
+            durationMs: info.durationMs,
+            hadAuth: info.hadAuth,
+          })
+        },
+      })
+      const mime = detectImageMime(downloaded.buffer)
+        ?? (downloaded.contentType && downloaded.contentType !== ''
+          ? downloaded.contentType.split(';')[0]!.trim()
+          : mimeOfExtension(downloaded.finalUrl) ?? 'image/png')
+      return { b64: downloaded.buffer.toString('base64'), mime, revisedPrompt }
+    } catch (error) {
+      if (signal?.aborted) throw new ImageGenError('任务已取消', 'cancelled')
+      if (error instanceof ResultDownloadError) {
+        const handle: RecoverableDownloadHandle | undefined = error.recoverable
+          ? { url: rawUrl, apiUrl: upstream.apiUrl, apiKey: upstream.apiKey, channelName: upstream.channelName }
+          : undefined
+        const hint = handle ? '，可点「免费重下原图」重试下载。' : '。'
+        throw new ImageGenError(
+          `模型已返回图片链接，但原链接下载失败（${error.message}）。任务可能已计费，未重新提交生图${hint}`,
+          options.errorCode ?? 'image-download-failed',
+          handle,
+        )
+      }
+      throw error
+    }
+  }
+
   const deadline = Date.now() + totalBudget
   const budgets = [65_000, 60_000, 55_000]
   let lastReason = '网络连接中断'
+  let lastStatus = 0
+  let host = ''
+  try { host = new URL(rawUrl).hostname } catch { /* ignore */ }
   for (let attempt = 0; attempt < budgets.length; attempt++) {
     signal?.throwIfAborted()
     const remaining = deadline - Date.now()
@@ -563,20 +630,41 @@ async function fetchResultImage(
       if (signal?.aborted) throw error
       const msg = error instanceof Error ? error.message : String(error)
       const status = Number(/HTTP (\d{3})/.exec(msg)?.[1])
+      lastStatus = status || 0
       if (status) {
-        lastReason = status === 403 || status === 410 ? `链接已失效或拒绝访问 HTTP ${status}` : `图床返回 HTTP ${status}`
+        lastReason = status === 403 || status === 410 || status === 404
+          ? `链接已失效或拒绝访问 HTTP ${status}${host ? ` · ${host}` : ''}`
+          : `图床返回 HTTP ${status}${host ? ` · ${host}` : ''}`
       } else if (isBudgetTimeout(error) || /timed out|TimeoutError|abort/i.test(msg)) {
-        lastReason = '图床拉取超时'
+        lastReason = `图床拉取超时${host ? ` · ${host}` : ''}`
       } else {
-        lastReason = '图床连接中断'
+        lastReason = `图床连接中断${host ? ` · ${host}` : ''}`
       }
       if (status && status !== 408 && status !== 429 && status < 500) break
       if (attempt < budgets.length - 1 && Date.now() + 1200 < deadline) await waitForPoll(500 * (attempt + 1), signal)
     }
   }
+  const recoverable = lastStatus !== 404 && lastStatus !== 410
+  const handle: RecoverableDownloadHandle | undefined = recoverable
+    ? { url: rawUrl, apiUrl: upstream.apiUrl, apiKey: upstream.apiKey, channelName: upstream.channelName }
+    : undefined
   throw new ImageGenError(
     `模型已返回图片链接，但原链接下载失败（${lastReason}）。任务可能已计费，未重新提交生图。`,
     options.errorCode ?? 'image-download-failed',
+    handle,
+  )
+}
+
+/** 仅用上次上游已返回的原图链接重新拉取图片（0 扣费，不触发任何上游生图接口）。 */
+export async function redownloadResultImage(
+  handle: RecoverableDownloadHandle,
+  signal?: AbortSignal,
+): Promise<GeneratedImage> {
+  return fetchResultImage(
+    { url: handle.url },
+    { apiUrl: handle.apiUrl, apiKey: handle.apiKey, channelName: handle.channelName },
+    signal,
+    { totalTimeoutMs: IMAGE_FETCH_TIMEOUT_MS, errorCode: 'image-download-failed' },
   )
 }
 
@@ -1471,6 +1559,7 @@ async function generateGeminiNative(
   onStage?.('fetching')
   return { images: await Promise.all(records.map(item => fetchResultImage(item, upstream, signal, {
     totalTimeoutMs: GEMINI_NATIVE_IMAGE_FETCH_TIMEOUT_MS,
+    requireHttps: true,
     errorCode: request.retryStickerDownload ? 'sticker-download-failed' : 'image-download-failed',
   }))) }
 }
