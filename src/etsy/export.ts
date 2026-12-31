@@ -58,7 +58,8 @@ export async function exportProduct(product: EtsyProduct, store: EtsyStore, onRe
     { name: 'title-translations.txt', data: Buffer.from(copy?.titles.map(row => `${row.title}\n中文译名：${row.titleZh || '旧稿未提供中文译名'}\n${row.explanationZh}`).join('\n\n') ?? '') },
     ...(product.finalDesigns?.length ? [{ name: 'final-designs.json', data: Buffer.from(JSON.stringify({ activeDesignId: product.finalDesignId, designs: product.finalDesigns, views: product.images.filter(image => image.kind === 'view').map(image => ({ imageId: image.id, designId: image.finalDesignId, angle: image.angle, version: image.version, parentImageId: image.parentImageId, identityRevision: image.identityRevision, approved: image.viewApproved === true, files: image.files, report: image.report })) }, null, 2)) }] : []),
     ...product.images.flatMap(image => {
-      const listing = selectedCopy({ ...product, selectedImageId: image.id })
+      if (image.generation.status !== 'completed') return []
+      const listing = selectedCopy({ ...product, selectedImageId: image.id, selectionConfirmed: true })
       if (!/^[a-zA-Z0-9-]{1,80}$/.test(image.id) || !listing) return []
       return [{ name: `listings/${image.id}.txt`, data: Buffer.from(listingText(listing)) }, { name: `reviews/${image.id}.txt`, data: Buffer.from(copyReviewText(listing)) }]
     }),

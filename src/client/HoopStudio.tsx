@@ -210,9 +210,11 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
         metadata: img.metadata,
       }))
   const selectedSlot = allSlots[index] ?? allSlots[0]
-  const pic = selectedSlot?.url
-    ? { id: selectedSlot.id, url: selectedSlot.url, label: selectedSlot.label, model: selectedSlot.model, quality: selectedSlot.quality, durationMs: selectedSlot.durationMs, metadata: selectedSlot.metadata }
-    : (record?.images[index] ?? record?.images[0])
+  const firstReadySlot = allSlots.find(slot => !!slot.url)
+  const activeSlot = selectedSlot?.url ? selectedSlot : firstReadySlot
+  const pic = activeSlot?.url
+    ? { id: activeSlot.id, url: activeSlot.url, label: activeSlot.label, model: activeSlot.model, quality: activeSlot.quality, durationMs: activeSlot.durationMs, metadata: activeSlot.metadata }
+    : (record?.images[0] ? { ...record.images[0], id: record.images[0].id ?? `${record.id}-0` } : undefined)
   const displayedUrl = compareBefore && beforeUrl ? beforeUrl : pic?.url
   const [dimensions, setDimensions] = useState<{ url: string; width: number; height: number }>()
   const actual = dimensions && displayedUrl === dimensions.url ? dimensions : undefined
@@ -235,11 +237,17 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   const usingSample = showSample || !pic || !record
   const cleanPart = (s: string): string => s.replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 14)
   const previews = record?.images.map((image, i) => ({
-    id: record.id + '_' + i,
+    id: image.id ?? `${record.id}-${i}`,
     src: image.url,
     title: [record.title, image.label || `第 ${i + 1} 张`].filter(Boolean).join(' · '),
     downloadName: ['绣绷', cleanPart(material.shape.label), cleanPart(material.fabric.label), cleanPart(image.label || material.scene.label), String(i + 1)].filter(Boolean).join('-'),
   })) ?? []
+  const activePreviewIndex = pic
+    ? (() => {
+        const byId = previews.findIndex(p => p.id === pic.id)
+        return byId >= 0 ? byId : previews.findIndex(p => p.src === pic.url)
+      })()
+    : -1
   const activeCopy = pic && record?.creativeCopies ? record.creativeCopies[pic.id] : undefined
 
   function reuse(item: RecordItem): void {
@@ -393,6 +401,8 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
       if (operation.current === token) setError(caught instanceof DOMException ? '无法打开这张图片，请换一张试试' : failure(caught))
     } finally { if (operation.current === token) setReading(false) }
   }
+  const loadRef = useRef(load)
+  loadRef.current = load
   useEffect(() => {
     if (!props.active || lightbox || busy) return
     const paste = (event: ClipboardEvent): void => {
@@ -402,7 +412,7 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
       const photos = [...event.clipboardData?.files ?? []].filter(file => file.type.startsWith('image/'))
       if (!photos.length) return
       event.preventDefault(); event.stopPropagation()
-      void load(target?.closest('[data-kind="craft"]') ? 'craft' : 'subject', photos)
+      void loadRef.current(target?.closest('[data-kind="craft"]') ? 'craft' : 'subject', photos)
     }
     window.addEventListener('paste', paste, true)
     return () => window.removeEventListener('paste', paste, true)
@@ -467,7 +477,10 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   const download = async (): Promise<void> => {
     if (!pic || downloading) return
     setDownloading(true); setError('')
-    try { await props.download(pic.url, previews[index].downloadName) }
+    try {
+      const targetPreview = activePreviewIndex >= 0 ? previews[activePreviewIndex] : undefined
+      await props.download(pic.url, targetPreview?.downloadName || '绣绷主图')
+    }
     catch (caught) { setError(failure(caught)) }
     finally { setDownloading(false) }
   }
@@ -537,11 +550,34 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
   }, [props.active, props.openRecord, props.history, submitting, revising])
 
   const fabricNum = hoopFabrics.indexOf(material.fabric) + 1
-  const totalPics = record?.images.length ?? 0
+  const readySlotIndices = allSlots.reduce<number[]>((acc, slot, i) => {
+    if (slot.url) acc.push(i)
+    return acc
+  }, [])
+  const totalPics = readySlotIndices.length
   const stepImage = (delta: -1 | 1): void => {
-    if (totalPics < 2) return
+    if (readySlotIndices.length < 2) return
     setCompareBefore(false)
-    setIndex(cur => (cur + delta + totalPics) % totalPics)
+    setIndex(cur => {
+      const pos = readySlotIndices.indexOf(cur)
+      const basePos = pos >= 0 ? pos : 0
+      return readySlotIndices[(basePos + delta + readySlotIndices.length) % readySlotIndices.length]
+    })
+  }
+  const handleLightboxIndex = (nextPreviewIdx: number): void => {
+    const target = previews[nextPreviewIdx]
+    if (!target) return
+    const slotIdx = allSlots.findIndex(slot => slot.id === target.id && !!slot.url)
+    if (slotIdx >= 0) {
+      setCompareBefore(false)
+      setIndex(slotIdx)
+      return
+    }
+    const byUrl = allSlots.findIndex(slot => slot.url === target.src)
+    if (byUrl >= 0) {
+      setCompareBefore(false)
+      setIndex(byUrl)
+    }
   }
 
   return <section
@@ -1052,6 +1088,8 @@ export function HoopStudio(props: CreativeStudioProps): React.JSX.Element {
         </div>
       </aside>
     </div>
-    {props.active && lightbox && previews.length > 0 && <CreationImageViewer images={previews} index={index} onIndex={setIndex} onClose={() => setLightbox(false)} />}
+    {props.active && lightbox && previews.length > 0 && activePreviewIndex >= 0 && (
+      <CreationImageViewer images={previews} index={activePreviewIndex} onIndex={handleLightboxIndex} onClose={() => setLightbox(false)} />
+    )}
   </section>
 }

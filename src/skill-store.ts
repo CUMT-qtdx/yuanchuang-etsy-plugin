@@ -23,8 +23,10 @@
  */
 
 import { spawn } from 'node:child_process'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { existsSync, type Dirent } from 'node:fs'
 import { cp, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { isIP } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import type {
@@ -396,6 +398,130 @@ function shortSource(source: string): string {
   } catch { return source.slice(0, 120) }
 }
 
+/** 校验目标路径是否严格位于根目录内（同时杜绝 `..` 与 Windows 跨盘符绝对相对路径）。 */
+function isInsideDir(root: string, candidate: string): boolean {
+  const resolvedRoot = path.resolve(root)
+  const resolvedCandidate = path.resolve(candidate)
+  const rel = path.relative(resolvedRoot, resolvedCandidate)
+  return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
+}
+
+/** 判断 IPv4 地址是否属于回环、链路本地、私网、保留或组播段。 */
+function isBlockedIpv4(ip: string): boolean {
+  const parts = ip.split('.').map(part => Number.parseInt(part, 10))
+  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true
+  const [a, b, c] = parts as [number, number, number, number]
+  if (a === 0) return true // 0.0.0.0/8
+  if (a === 10) return true // 10.0.0.0/8
+  if (a === 100 && b >= 64 && b <= 127) return true // 100.64.0.0/10 (CGNAT)
+  if (a === 127) return true // 127.0.0.0/8 (loopback)
+  if (a === 169 && b === 254) return true // 169.254.0.0/16 (link-local / metadata)
+  if (a === 172 && b >= 16 && b <= 31) return true // 172.16.0.0/12
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true // 192.0.0.0/24, 192.0.2.0/24
+  if (a === 192 && b === 168) return true // 192.168.0.0/16
+  if (a === 198 && (b === 18 || b === 19)) return true // 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return true // 198.51.100.0/24
+  if (a === 203 && b === 0 && c === 113) return true // 203.0.113.0/24
+  if (a >= 224) return true // multicast + reserved + broadcast
+  return false
+}
+
+/** 将 IPv6 字符串展开为 8 个 16-bit 分组，无法解析时返回 undefined。 */
+function parseIpv6Groups(raw: string): number[] | undefined {
+  let addr = raw.trim().toLowerCase()
+  if (addr.startsWith('[') && addr.endsWith(']')) addr = addr.slice(1, -1)
+  const zone = addr.indexOf('%')
+  if (zone >= 0) addr = addr.slice(0, zone)
+  const ipv4Tail = /:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/.exec(addr)
+  if (ipv4Tail !== null) {
+    const octets = ipv4Tail[1]!.split('.').map(n => Number.parseInt(n, 10))
+    if (octets.length !== 4 || octets.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return undefined
+    const hi = ((octets[0]! << 8) | octets[1]!).toString(16)
+    const lo = ((octets[2]! << 8) | octets[3]!).toString(16)
+    addr = `${addr.slice(0, ipv4Tail.index)}:${hi}:${lo}`
+  }
+  const halves = addr.split('::')
+  if (halves.length > 2) return undefined
+  const left = halves[0] === '' ? [] : halves[0]!.split(':')
+  const right = halves.length === 2 && halves[1] !== '' ? halves[1]!.split(':') : []
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return undefined
+  const full = [...left, ...Array<string>(missing).fill('0'), ...right]
+  if (full.length !== 8) return undefined
+  const groups: number[] = []
+  for (const part of full) {
+    if (!/^[0-9a-f]{1,4}$/.test(part)) return undefined
+    groups.push(Number.parseInt(part, 16))
+  }
+  return groups
+}
+
+/** 判断 IPv6 地址是否属于回环、链路本地、私网、IPv4 映射内网或组播段。 */
+function isBlockedIpv6(ip: string): boolean {
+  const g = parseIpv6Groups(ip)
+  if (!g) return true
+  const allZeroPrefix6 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0
+  if (allZeroPrefix6 && g[5] === 0) return true // ::/96（含 ::、::1 及 IPv4-compatible）
+  if (allZeroPrefix6 && g[5] === 0xffff) {
+    // ::ffff:0:0/96（IPv4 映射地址）
+    const embedded = `${g[6]! >> 8}.${g[6]! & 0xff}.${g[7]! >> 8}.${g[7]! & 0xff}`
+    return isBlockedIpv4(embedded)
+  }
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+    const embedded = `${g[6]! >> 8}.${g[6]! & 0xff}.${g[7]! >> 8}.${g[7]! & 0xff}`
+    return isBlockedIpv4(embedded)
+  }
+  if ((g[0]! & 0xfe00) === 0xfc00) return true // fc00::/7 (ULA)
+  if ((g[0]! & 0xffc0) === 0xfe80) return true // fe80::/10 (link-local)
+  if ((g[0]! & 0xffc0) === 0xfec0) return true // fec0::/10 (site-local)
+  if ((g[0]! & 0xff00) === 0xff00) return true // ff00::/8 (multicast)
+  if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true // 100::/64 (discard)
+  return false
+}
+
+/** 判断 IP 地址字符串（IPv4 或 IPv6）是否禁止作为远端技能下载目标。 */
+function isBlockedIpAddress(ip: string): boolean {
+  const cleaned = ip.startsWith('[') && ip.endsWith(']') ? ip.slice(1, -1) : ip
+  const family = isIP(cleaned)
+  if (family === 4) return isBlockedIpv4(cleaned)
+  if (family === 6) return isBlockedIpv6(cleaned)
+  return false
+}
+
+/** 校验技能下载/克隆 URL：仅允许 http/https，拦截回环、链路本地、私网 IP 及内网主机名。 */
+async function assertSafeRemoteUrl(rawUrl: string): Promise<URL> {
+  let parsed: URL
+  try {
+    parsed = new URL(rawUrl)
+  } catch {
+    throw new SkillStoreError('下载失败：技能来源地址格式无效')
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new SkillStoreError(`下载失败：仅支持 http/https 协议，已拒绝 ${parsed.protocol}`)
+  }
+  const rawHost = parsed.hostname.trim().toLowerCase()
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost
+  if (host === '' || host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    throw new SkillStoreError('下载失败：禁止访问本机回环或内网地址')
+  }
+  if (isIP(host) !== 0) {
+    if (isBlockedIpAddress(host)) {
+      throw new SkillStoreError('下载失败：禁止访问回环、链路本地或私网 IP 地址')
+    }
+    return parsed
+  }
+  // 域名尝试做一次 DNS 预检；若解析命中私网/回环 IP 立即拒绝，离线或 mock 场景下解析失败则交由后续 fetch 处理
+  try {
+    const resolved = await dnsLookup(host, { all: true })
+    if (resolved.some(entry => isBlockedIpAddress(entry.address))) {
+      throw new SkillStoreError('下载失败：目标域名解析到回环或私网地址，已拒绝访问')
+    }
+  } catch (error) {
+    if (error instanceof SkillStoreError) throw error
+  }
+  return parsed
+}
+
 /** What a source URL means for the installer. */
 export type SourceKind =
   | { kind: 'github'; owner: string; repo: string; ref: string; subpath: string }
@@ -409,6 +535,27 @@ export type SourceKind =
  */
 export function classifySource(source: string): SourceKind {
   const trimmed = source.trim()
+  if (
+    trimmed === ''
+    || trimmed.startsWith('-')
+    || trimmed.startsWith('\\\\')
+    || trimmed.startsWith('//')
+    || /[\u0000-\u001f\u007f\s]/.test(trimmed)
+  ) {
+    throw new SkillStoreError('技能来源地址不合法：仅支持 https:// 或 http:// 网络地址')
+  }
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    throw new SkillStoreError('技能来源地址格式无效：仅支持 https:// 或 http:// 网络地址')
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    throw new SkillStoreError(`不支持的技能来源协议（${parsed.protocol}），仅支持 https:// 或 http://`)
+  }
+  if (parsed.hostname.trim() === '') {
+    throw new SkillStoreError('技能来源地址缺少有效主机名')
+  }
   const github = /^https?:\/\/(?:www\.)?github\.com\/([^/\s]+)\/([^/\s#?]+?)(?:\.git)?(?:\/(?:tree|blob)\/([^/\s]+)((?:\/[^\s#?]*)?))?\/?$/i.exec(trimmed)
   if (github !== null) {
     const subpath = (github[4] ?? '').replace(/^\/+/, '').replace(/\/+$/, '')
@@ -426,18 +573,37 @@ export function classifySource(source: string): SourceKind {
   return { kind: 'git', url: trimmed, name: guessed.replace(/\.git$/i, '') }
 }
 
-/** Download one URL into memory with a byte cap. */
+const MAX_DOWNLOAD_REDIRECTS = 5
+
+/** Download one URL into memory with a byte cap and SSRF protection across redirects. */
 async function download(url: string, maxBytes: number, signal?: AbortSignal): Promise<Buffer> {
-  let response: Response
-  try {
-    response = await fetch(url, {
-      redirect: 'follow',
-      signal,
-      headers: { 'user-agent': 'dsh-imagegen-skill-installer', accept: '*/*' },
-    })
-  } catch (error) {
-    throw new SkillStoreError(`下载失败：${error instanceof Error ? error.message : String(error)}`)
+  let currentUrl = url
+  let response: Response | undefined
+  for (let hop = 0; hop <= MAX_DOWNLOAD_REDIRECTS; hop += 1) {
+    await assertSafeRemoteUrl(currentUrl)
+    try {
+      response = await fetch(currentUrl, {
+        redirect: 'manual',
+        signal,
+        headers: { 'user-agent': 'dsh-imagegen-skill-installer', accept: '*/*' },
+      })
+    } catch (error) {
+      throw new SkillStoreError(`下载失败：${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (response.status >= 300 && response.status < 400) {
+      const location = response.headers.get('location')
+      if (!location) throw new SkillStoreError(`下载失败：重定向缺少目标地址（HTTP ${response.status}）`)
+      if (hop === MAX_DOWNLOAD_REDIRECTS) throw new SkillStoreError('下载失败：重定向次数过多')
+      try {
+        currentUrl = new URL(location, currentUrl).toString()
+      } catch {
+        throw new SkillStoreError('下载失败：重定向地址无效')
+      }
+      continue
+    }
+    break
   }
+  if (!response) throw new SkillStoreError('下载失败：未收到远端响应')
   if (!response.ok) throw new SkillStoreError(`下载失败：HTTP ${response.status}`)
   const length = Number(response.headers.get('content-length') ?? '0')
   if (Number.isFinite(length) && length > maxBytes) throw new SkillStoreError('文件超过大小上限')
@@ -485,13 +651,33 @@ function run(command: string, args: string[], options: { cwd: string; timeoutMs:
 async function extractArchive(data: Buffer, target: string): Promise<number> {
   const entries = readZipDirectory(data)
   if (entries.length === 0) throw new SkillStoreError('压缩包无法解析（不是有效的 ZIP）')
+  const targetRoot = path.resolve(target)
   let written = 0
   let expanded = 0
   for (const entry of entries) {
-    const relative = entry.name.replace(/\\/g, '/').replace(/^\/+/, '')
-    if (relative === '' || relative.includes('..')) continue
-    const destination = path.resolve(target, relative)
-    if (path.relative(target, destination).startsWith('..')) continue
+    const rawName = entry.name
+    // 严格拒绝控制字符、绝对路径、UNC 路径与 Windows 盘符前缀（防止跨盘符 Zip Slip）
+    if (
+      rawName === ''
+      || /[\u0000-\u001f\u007f]/.test(rawName)
+      || rawName.startsWith('/')
+      || rawName.startsWith('\\')
+      || /^[A-Za-z]:/.test(rawName)
+      || path.isAbsolute(rawName)
+      || path.win32.isAbsolute(rawName)
+    ) {
+      throw new SkillStoreError('压缩包包含不安全的文件路径，已拒绝解压')
+    }
+    const segments = rawName.replace(/\\/g, '/').split('/').filter(part => part !== '' && part !== '.')
+    if (segments.length === 0) continue
+    if (segments.some(part => part === '..' || /^[A-Za-z]:/.test(part) || part.includes(':'))) {
+      throw new SkillStoreError('压缩包包含越界或非法路径，已拒绝解压')
+    }
+    const destination = path.resolve(targetRoot, ...segments)
+    const rel = path.relative(targetRoot, destination)
+    if (rel === '' || rel.startsWith('..') || path.isAbsolute(rel)) {
+      throw new SkillStoreError('压缩包包含越界路径，已拒绝解压')
+    }
     if (isZipDirectory(entry)) {
       await mkdir(destination, { recursive: true })
       continue
@@ -573,7 +759,7 @@ async function promote(staged: string, root: string, force: boolean): Promise<st
   const name = installableSkillName(markdown)
   if (!isValidSkillName(name)) throw new SkillStoreError(`技能名「${name}」不能用作目录名，请改名后重新安装`)
   const destination = path.resolve(root, name)
-  if (path.relative(root, destination).startsWith('..')) throw new SkillStoreError('技能名不合法')
+  if (!isInsideDir(root, destination)) throw new SkillStoreError('技能名不合法')
   if (existsSync(destination) && !force) throw new SkillStoreError(`技能「${name}」已经安装（可勾选覆盖安装）`)
   await rm(destination, { recursive: true, force: true })
   await mkdir(root, { recursive: true })
@@ -621,7 +807,7 @@ export async function installFromUrl(
     const name = installableSkillName(text)
     if (!isValidSkillName(name)) throw new SkillStoreError(`技能名「${name}」不能用作目录名，请改用仓库地址安装`)
     const destination = path.resolve(root, name)
-    if (path.relative(root, destination).startsWith('..')) throw new SkillStoreError('技能名不合法')
+    if (!isInsideDir(root, destination)) throw new SkillStoreError('技能名不合法')
     if (existsSync(destination) && !options.force) throw new SkillStoreError(`技能「${name}」已经安装（可勾选覆盖安装）`)
     await rm(destination, { recursive: true, force: true })
     await mkdir(destination, { recursive: true })
@@ -664,9 +850,14 @@ export async function installFromUrl(
   }
 
   // Generic git remote: shallow clone into staging, then promote the bundle.
+  await assertSafeRemoteUrl(kind.url)
   const staging = await mkdtemp(path.join(tmpdir(), 'dsh-imagegen-skill-'))
   try {
-    const result = await run('git', ['clone', '--depth', '1', '--quiet', kind.url, path.join(staging, 'repo')], {
+    const result = await run('git', [
+      '-c', 'protocol.file.allow=never',
+      '-c', 'protocol.ext.allow=never',
+      'clone', '--depth', '1', '--quiet', '--', kind.url, path.join(staging, 'repo'),
+    ], {
       cwd: staging,
       timeoutMs: INSTALL_TIMEOUT_MS,
     })
@@ -700,19 +891,24 @@ async function publishedSkillFile(root: string, name: string): Promise<string | 
  */
 export async function removeSkill(name: string, root: string): Promise<string> {
   const trimmed = name.trim()
-  // Path-shaped input is refused before it is resolved, scan path included.
-  if (trimmed === '' || trimmed === '.' || trimmed === '..' || /[\\/]/.test(trimmed)) {
+  // 强制校验合法技能目录名，杜绝 E:目录名 跨盘符相对路径与路径穿越删除
+  if (!isValidSkillName(trimmed)) {
     throw new SkillStoreError('技能名不合法')
   }
-  const dir = path.resolve(root, trimmed)
-  if (path.relative(root, dir).startsWith('..')) throw new SkillStoreError('技能名不合法')
-  const flat = path.resolve(root, `${trimmed}.md`)
+  const resolvedRoot = path.resolve(root)
+  const dir = path.resolve(resolvedRoot, trimmed)
+  const flat = path.resolve(resolvedRoot, `${trimmed}.md`)
+  if (!isInsideDir(resolvedRoot, dir) || !isInsideDir(resolvedRoot, flat)) {
+    throw new SkillStoreError('技能名不合法')
+  }
   if (existsSync(dir)) { await rm(dir, { recursive: true, force: true }); return trimmed }
   if (existsSync(flat)) { await rm(flat, { force: true }); return trimmed }
-  const published = await publishedSkillFile(root, trimmed)
+  const published = await publishedSkillFile(resolvedRoot, trimmed)
   if (published === undefined) throw new SkillStoreError(`没有找到技能「${trimmed}」`)
+  const target = path.basename(published).toLowerCase() === 'skill.md' ? path.dirname(published) : published
+  if (!isInsideDir(resolvedRoot, target)) throw new SkillStoreError('技能名不合法')
   // A bundle is removed whole; a flat `<name>.md` skill is one file.
-  if (path.basename(published).toLowerCase() === 'skill.md') await rm(path.dirname(published), { recursive: true, force: true })
-  else await rm(published, { force: true })
+  if (path.basename(published).toLowerCase() === 'skill.md') await rm(target, { recursive: true, force: true })
+  else await rm(target, { force: true })
   return trimmed
 }

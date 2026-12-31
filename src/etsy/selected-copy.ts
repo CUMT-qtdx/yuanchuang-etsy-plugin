@@ -5,6 +5,18 @@ import { listingUsesEnglish } from './copy-style.ts'
 export function selectedCopy(product?: EtsyProduct): EtsyCopy | undefined {
   if (!product) return undefined
   const selected = product.selectedImageId ?? product.images.find(image => image.generation.status === 'completed')?.id
+  if (product.creative) {
+    const direct = selected ? product.creativeCopies?.[selected] : undefined
+    if (direct && listingUsesEnglish(direct)) return direct
+    // 显式指定了目标图片（如单图导出或逐图 listings/<id>.txt）时，绝不借用兄弟图按需文案。
+    if (product.selectionConfirmed) return undefined
+    const fallback = product.images.find(image => {
+      if (image.generation.status !== 'completed') return false
+      const saved = product.creativeCopies?.[image.id]
+      return !!saved && listingUsesEnglish(saved)
+    })
+    return fallback ? product.creativeCopies?.[fallback.id] : undefined
+  }
   const revision = product.factsRevision ?? 1
   if (product.copyMode === 'per-image') {
     const image = product.images.find(image => image.id === selected), cache = selected ? product.imageCopies?.[selected] : undefined
@@ -15,6 +27,12 @@ export function selectedCopy(product?: EtsyProduct): EtsyCopy | undefined {
   return (!product.copyImageId || product.copyImageId === selected) && (product.copyFactsRevision ?? 1) === revision && product.copy && listingUsesEnglish(product.copy) ? product.copy : undefined
 }
 export function imageCopyStage(product: EtsyProduct, image?: ProductImage): Stage {
+  if (product.creative) {
+    if (image?.copyStage && ['queued', 'running', 'failed', 'unknown', 'cancelled'].includes(image.copyStage.status)) return image.copyStage
+    const saved = image ? product.creativeCopies?.[image.id] : undefined
+    if (saved && listingUsesEnglish(saved)) return { status: 'completed', attempts: image?.copyStage?.attempts ?? 1 }
+    return image?.copyStage ?? { status: 'skipped', attempts: 0 }
+  }
   const saved = image ? product.imageCopies?.[image.id]?.copy ?? (product.copyImageId === image.id ? product.copy : undefined) : undefined
   const revision = product.factsRevision ?? 1
   const cached = image ? product.imageCopies?.[image.id] : undefined

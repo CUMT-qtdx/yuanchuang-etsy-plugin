@@ -163,3 +163,121 @@ test('损坏、截断、不支持格式报错而不是返回原文件', async ()
   const bad = new Uint8Array(await source('base.png')); bad[40] ^= 1; await assert.rejects(cleanImageMetadata(bad), /校验/)
   await assert.rejects(cleanImageMetadata(encoder.encode('GIF89a')), /仅支持/)
 })
+
+function iptcRecord(record, tag, text) {
+  const payload = encoder.encode(text)
+  const out = new Uint8Array(5 + payload.length)
+  out[0] = 0x1c; out[1] = record; out[2] = tag
+  view(out).setUint16(3, payload.length)
+  out.set(payload, 5)
+  return out
+}
+
+function photoshopApp13(iptcBytes) {
+  const pad = iptcBytes.length & 1
+  const block = new Uint8Array(12 + iptcBytes.length + pad)
+  block.set(encoder.encode('8BIM'), 0)
+  view(block).setUint16(4, 0x0404)
+  block[6] = 0; block[7] = 0
+  view(block).setUint32(8, iptcBytes.length)
+  block.set(iptcBytes, 12)
+  return cat(encoder.encode('Photoshop 3.0\0'), block)
+}
+
+test('S1：剥离 Gemini/Imagen 的 photoshop:Credit/Source 与 IPTC 2:110/2:115 AI 标识，同时保留正当版权作者', async () => {
+  const geminiXmp = encoder.encode(
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/">'
+    + '<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    + '<rdf:Description xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:c2pa="http://c2pa.org/" xmlns:ai="https://example.com/ai/"'
+    + ' photoshop:Credit="Made with Google AI" photoshop:Source="Google AI" c2pa:claim="secret-claim">'
+    + '<photoshop:Credit>Made with Google AI</photoshop:Credit>'
+    + '<photoshop:Source>Gemini Imagen</photoshop:Source>'
+    + '<dc:creator><rdf:Seq><rdf:li>Handcrafted Studio</rdf:li><rdf:li>Made with Google AI</rdf:li></rdf:Seq></dc:creator>'
+    + '<dc:rights><rdf:Alt><rdf:li xml:lang="x-default">Copyright 2026 Handcrafted Studio</rdf:li></rdf:Alt></dc:rights>'
+    + '<ai:prompt><rdf:Description dc:rights="Should Not Leak"/></ai:prompt>'
+    + '</rdf:Description></rdf:RDF></x:xmpmeta>',
+  )
+  const cleanedXmpBytes = cleanXmp(geminiXmp)
+  assert.ok(cleanedXmpBytes)
+  const cleanedXmpText = new TextDecoder().decode(cleanedXmpBytes)
+  assert.doesNotMatch(cleanedXmpText, /Made with Google AI|Google AI|Gemini Imagen|photoshop:Credit|photoshop:Source|xmlns:photoshop|xmlns:c2pa|xmlns:ai|secret-claim|Should Not Leak/i)
+  assert.match(cleanedXmpText, /Handcrafted Studio/)
+  assert.match(cleanedXmpText, /Copyright 2026 Handcrafted Studio/)
+  // 二次清理必须保持幂等
+  assert.deepEqual(cleanXmp(cleanedXmpBytes), cleanedXmpBytes)
+
+  // 嵌套 rdf:Description 不应重复输出，且内部非白名单属性被递归过滤
+  const nestedXmp = encoder.encode(
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    + '<rdf:Description xmlns:iptcExt="http://iptc.org/std/Iptc4xmpExt/2008-02-29/" xmlns:c2pa="http://c2pa.org/">'
+    + '<iptcExt:CopyrightOwner><rdf:Seq><rdf:li><rdf:Description iptcExt:CopyrightOwner="Nested Studio" c2pa:tag="drop-me"/></rdf:li></rdf:Seq></iptcExt:CopyrightOwner>'
+    + '</rdf:Description></rdf:RDF></x:xmpmeta>',
+  )
+  const cleanedNested = new TextDecoder().decode(cleanXmp(nestedXmp))
+  assert.equal((cleanedNested.match(/Nested Studio/g) ?? []).length, 1)
+  assert.doesNotMatch(cleanedNested, /xmlns:c2pa|c2pa:tag|drop-me/)
+
+  // 仅含 AI 归属字段的 XMP 应整段丢弃返回 undefined
+  const onlyAiXmp = encoder.encode(
+    '<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">'
+    + '<rdf:Description xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/" photoshop:Credit="Made with Google AI"/>'
+    + '</rdf:RDF></x:xmpmeta>',
+  )
+  assert.equal(cleanXmp(onlyAiXmp), undefined)
+
+  // IPTC 2:110 (Credit) / 2:115 (Source) 必须剥离，2:80 (By-line) / 2:116 (Copyright) 保留
+  const iptcMixed = cat(
+    iptcRecord(1, 90, '\x1b%G'),
+    iptcRecord(2, 80, 'Real Maker'),
+    iptcRecord(2, 110, 'Made with Google AI'),
+    iptcRecord(2, 115, 'Google AI'),
+    iptcRecord(2, 116, 'Copyright Real Maker'),
+  )
+  const cleanedIptc = cleanIptc(iptcMixed)
+  assert.ok(cleanedIptc)
+  const iptcText = new TextDecoder('latin1').decode(cleanedIptc)
+  assert.doesNotMatch(iptcText, /Made with Google AI|Google AI/)
+  assert.match(iptcText, /Real Maker/)
+  assert.match(iptcText, /Copyright Real Maker/)
+
+  // 仅含 IPTC 2:110/2:115 与信封头时整段丢弃
+  const iptcOnlyAi = cat(iptcRecord(1, 90, '\x1b%G'), iptcRecord(2, 110, 'Made with Google AI'))
+  assert.equal(cleanIptc(iptcOnlyAi), undefined)
+
+  // 完整 JPEG 端到端校验：同时含 XMP Credit + APP13 IPTC Credit + EOI 尾随字节
+  const baseJpg = await source('base.jpg')
+  const trailing = encoder.encode('JPEG_TRAILING_SECRET_AFTER_EOI')
+  const dirtyJpg = cat(
+    baseJpg.subarray(0, 2),
+    jpegSegment(0xe1, cat(encoder.encode('http://ns.adobe.com/xap/1.0/\0'), geminiXmp)),
+    jpegSegment(0xed, photoshopApp13(iptcMixed)),
+    baseJpg.subarray(2),
+    trailing,
+  )
+  const res = await cleanImageMetadata(dirtyJpg)
+  assert.equal(res.report.status, 'cleaned')
+  const outText = new TextDecoder('latin1').decode(res.data)
+  assert.doesNotMatch(outText, /Made with Google AI|Google AI|xmlns:c2pa|JPEG_TRAILING_SECRET_AFTER_EOI/)
+  assert.match(outText, /Handcrafted Studio/)
+  assert.match(outText, /Copyright Real Maker/)
+  assert.equal(res.data[res.data.length - 2], 0xff)
+  assert.equal(res.data[res.data.length - 1], 0xd9)
+  assert.equal((await cleanImageMetadata(res.data)).report.status, 'unchanged')
+})
+
+test('S1：JPEG APP2 MPF 段带合法多字节 0xFF 填充前缀时仍能识别并保护整图完整性', async () => {
+  const baseJpg = await source('base.jpg')
+  const mpfPayload = cat(encoder.encode('MPF\0'), new Uint8Array([0x4d, 0x4d, 0x00, 0x2a, 0x00, 0x00, 0x00, 0x08]))
+  // 合法多字节 0xFF 填充前缀：FF FF FF E2 + length + MPF\0...
+  const paddedMpfSeg = cat(new Uint8Array([0xff, 0xff]), jpegSegment(0xe2, mpfPayload))
+  const mpfJpg = cat(
+    baseJpg.subarray(0, 2),
+    jpegSegment(0xfe, encoder.encode('COMMENT_SHOULD_STAY_WITH_MPF')),
+    paddedMpfSeg,
+    baseJpg.subarray(2),
+  )
+  const res = await cleanImageMetadata(mpfJpg)
+  assert.equal(res.report.status, 'uncleaned')
+  assert.equal(res.report.protectedBlocks, 1)
+  assert.deepEqual(res.data, mpfJpg)
+})

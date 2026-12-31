@@ -45,6 +45,8 @@ export function DesignReferences(props: { active?: boolean; value: ReferenceDraf
     } catch (error) { if (alive.current && token === operation.current) props.onError(error instanceof Error ? error.message : '图片读取失败，请重新选择') }
     finally { if (alive.current && token === operation.current) { readingRef.current = false; setReading(false) } }
   }
+  const loadRef = useRef(load)
+  loadRef.current = load
   useEffect(() => {
     if (props.active === false) return
     const paste = (event: ClipboardEvent): void => {
@@ -52,13 +54,11 @@ export function DesignReferences(props: { active?: boolean; value: ReferenceDraf
       const files = [...(event.clipboardData?.files ?? [])].filter(file => file.type.startsWith('image/'))
       if (!files.length) return
       event.preventDefault(); event.stopPropagation(); replacement.current = undefined
-      void load(files)
+      void loadRef.current(files)
     }
     window.addEventListener('paste', paste, true)
     return () => window.removeEventListener('paste', paste, true)
-  })
-  const loadRef = useRef(load)
-  loadRef.current = load
+  }, [props.active])
   useEffect(() => {
     if (!props.registerDrop) return
     props.registerDrop(files => { replacement.current = undefined; void loadRef.current(files) })

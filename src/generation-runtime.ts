@@ -17,6 +17,7 @@ import { appendHistory } from './history-store.ts'
 import { prepareGeneratedImage } from './metadata/generated.ts'
 import { GenerationTaskQueue } from './task-queue.ts'
 import { composeFeltPrompt } from './etsy/felt/composer.ts'
+import { applyRulePackAppendix } from './studios/rule-packs.ts'
 import type { ChannelConfig, GeneratedImage, GenerateRequest, GenerateResult, GenerationStage, HistoryEntry, HistoryEntryInput, SubscriptionProvider } from './protocol.ts'
 
 /** A channel with its resolved API key (the settings doc holds the key
@@ -63,7 +64,10 @@ export class ImageGenerationRuntime {
       throw new ImageGenError('尚未配置任何渠道：请先打开「设置 → 生图配置」添加渠道并填写 API 地址与密钥', 'no-channels')
     }
     // 只重组 Etsy 工作流显式附带的视觉规则，普通画布、PPT 和高级工具沿用原请求。
-    const visualRules = request.feltContext ? composeFeltPrompt(request.feltContext, request.upstream ?? channel.models.find(model => model.alias === request.model)?.id ?? request.model, channel.auth === 'subscription' ? channel.subscription : undefined) : undefined
+    const rawVisualRules = request.feltContext ? composeFeltPrompt(request.feltContext, request.upstream ?? channel.models.find(model => model.alias === request.model)?.id ?? request.model, channel.auth === 'subscription' ? channel.subscription : undefined) : undefined
+    const visualRules = rawVisualRules
+      ? { ...rawVisualRules, prompt: applyRulePackAppendix('felt', rawVisualRules.prompt, rawVisualRules.photography.photography_preset) }
+      : undefined
     if (visualRules) request = { ...request, prompt: visualRules.prompt, size: visualRules.photography.aspect_ratio }
     const generated = channel.auth === 'subscription' && channel.subscription !== undefined
       ? (reportStage?.('generating'), { images: await this.generateSubscription(channel.subscription, request, signal) })

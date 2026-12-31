@@ -12,7 +12,8 @@ import { isChatCompletionsUrl, isGeminiNativeUrl, resolveChannelProtocol, type C
 import { detectImageMime } from './image-format.ts'
 import { MAX_PRODUCT_IMAGE_BYTES } from './image-limits.ts'
 import { modelFamily, promptCharLimit } from './model-catalog.ts'
-import { bodyByteLength, excerptOf, networkErrorFields, readResponseExcerpt, readResponseText, recordDiagnostic, type DiagnosticPhase } from './diagnostics-store.ts'
+import { bodyByteLength, excerptOf, networkErrorFields, readResponseExcerpt, readResponseText, recordDiagnostic, redactDiagnosticText, type DiagnosticPhase } from './diagnostics-store.ts'
+import { classifyUpstreamError, formatImageOverloadedError, formatImageQuotaError } from './quota-error.ts'
 import { downloadResultImageBuffer, isUsingMockedFetch, ResultDownloadError } from './result-download.ts'
 
 /** The upstream credentials the panel's settings card configures. */
@@ -291,8 +292,18 @@ function requestSignal(source: AbortSignal | undefined, timeoutMs: number): { si
 /** Whether an error was produced by a requestSignal budget timeout. These can
  * surface from the fetch call itself or from reading the response body, so the
  * budget must stay armed until the body has been consumed. */
-function isBudgetTimeout(error: unknown): boolean {
-  return (error instanceof DOMException || error instanceof Error) && error.name === 'TimeoutError'
+function isBudgetTimeout(error: unknown, depth = 0): boolean {
+  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') return false
+  const record = error as { name?: unknown; cause?: unknown }
+  if (record.name === 'TimeoutError') return true
+  return isBudgetTimeout(record.cause, depth + 1)
+}
+
+function isAbortError(error: unknown, depth = 0): boolean {
+  if (depth > 3 || error === null || error === undefined || typeof error !== 'object') return false
+  const record = error as { name?: unknown; cause?: unknown }
+  if (record.name === 'AbortError') return true
+  return isAbortError(record.cause, depth + 1)
 }
 
 /** Content-type extension hints for URL-fetched images. */function mimeOfExtension(path: string): string | undefined {
@@ -335,9 +346,11 @@ function isPresignedUrl(value: string): boolean {
   }
   const params = new Set(Array.from(url.searchParams.keys(), key => key.toLowerCase()))
   if (params.has('x-goog-signature') || params.has('x-goog-credential')) return true
-  if (params.has('x-amz-signature') || params.has('x-amz-credential')) return true
+  if (params.has('x-amz-signature') || params.has('x-amz-credential') || params.has('x-amz-security-token')) return true
+  if (params.has('q-signature') || params.has('ossaccesskeyid') || params.has('x-oss-signature')) return true
+  if (params.has('sig') && (params.has('se') || params.has('sp') || params.has('sv'))) return true
   return params.has('signature') && (
-    params.has('expires') || params.has('googleaccessid') || params.has('awsaccesskeyid')
+    params.has('expires') || params.has('googleaccessid') || params.has('awsaccesskeyid') || params.has('key-pair-id')
   )
 }
 
@@ -901,6 +914,7 @@ async function pollAsyncTask(
   taskId: string,
   signal?: AbortSignal,
   modelScope = false,
+  model?: string,
 ): Promise<Array<Record<string, unknown>>> {
   const deadline = Date.now() + ASYNC_POLL_MAX_MS
   let delay = 1000
@@ -911,7 +925,7 @@ async function pollAsyncTask(
     const context: AttemptContext = {
       phase: 'poll-task',
       channel: upstream.channelName?.trim() || '默认渠道',
-      model: '',
+      model: model ?? '',
       mode: 'poll',
       url: displayUrl(pollUrl),
       method: 'GET',
@@ -939,19 +953,47 @@ async function pollAsyncTask(
         throw failure
       }
       // Parsing reads the RAW body: a poll response carries the result images.
-      const responseText = await readResponseText(response)
+      let responseText = ''
+      let bodyRead = false
       let payload: unknown
       try {
+        responseText = await readResponseText(response)
+        bodyRead = true
         payload = JSON.parse(responseText)
       } catch (error) {
+        const network = networkErrorFields(error)
         const failure = isBudgetTimeout(error)
-          ? new ImageGenError('上游异步任务轮询超时', 'upstream-timeout')
-          : new ImageGenError(`上游任务接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid')
-        recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+          ? new ImageGenError('上游异步任务轮询超时，任务可能已在服务端处理，请先确认结果避免重复扣费', 'upstream-timeout')
+          : (signal?.aborted === true || isAbortError(error))
+            ? new ImageGenError('任务已取消', 'cancelled')
+            : !bodyRead
+              ? new ImageGenError(`读取上游任务响应体中断：${redactDiagnosticText(network.detail)}`, 'upstream-unreachable')
+              : (!response.ok
+                ? classifyImageUpstreamError({
+                  upstream,
+                  model,
+                  status: response.status,
+                  rawMessage: responseText.trim() || `HTTP ${response.status}`,
+                  fallbackCode: 'upstream-invalid',
+                  fallbackMessage: `上游任务接口返回了非 JSON 响应（HTTP ${response.status}）`,
+                })
+                : new ImageGenError(`上游任务接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid'))
+        recordFailure(context, failure, {
+          status: response.status,
+          ...bodyRead ? { bodyExcerpt: responseText } : {},
+        })
         throw failure
       }
       if (!response.ok || payload === null || typeof payload !== 'object') {
-        const failure = new ImageGenError(asyncErrorMessage(payload, `上游任务轮询失败（HTTP ${response.status}）`), 'upstream-rejected')
+        const rawMessage = asyncErrorMessage(payload, `上游任务轮询失败（HTTP ${response.status}）`)
+        const failure = classifyImageUpstreamError({
+          upstream,
+          model,
+          status: response.status,
+          payload,
+          rawMessage,
+          fallbackMessage: rawMessage,
+        })
         recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
         throw failure
       }
@@ -963,7 +1005,14 @@ async function pollAsyncTask(
         : undefined
       const status = typeof statusValue === 'string' ? statusValue.toLowerCase() : ''
       if (ASYNC_FAILED_STATUSES.has(status)) {
-        throw new ImageGenError(asyncErrorMessage(payload, `上游异步任务失败（${status || 'unknown'}）`), 'upstream-rejected')
+        const rawMessage = asyncErrorMessage(payload, `上游异步任务失败（${status || 'unknown'}）`)
+        throw classifyImageUpstreamError({
+          upstream,
+          model,
+          payload,
+          rawMessage,
+          fallbackMessage: rawMessage,
+        })
       }
       const nested = statusRecord !== null && typeof statusRecord === 'object' ? statusRecord as Record<string, unknown> : record
       const result = nested.result ?? (nested.output !== null && typeof nested.output === 'object' ? (nested.output as Record<string, unknown>).result : undefined) ?? record.result
@@ -1136,18 +1185,39 @@ async function requestOneImage(
 
     let payload: unknown
     // Parsing reads the RAW body; redaction happens only when storing (#38).
-    const responseText = await readResponseText(response)
+    let responseText = ''
+    let bodyRead = false
     try {
       // The budget stays armed through the body read: a gateway that returns
       // headers but never completes the body must not hang the task forever.
+      responseText = await readResponseText(response)
+      bodyRead = true
       payload = JSON.parse(responseText)
     } catch (error) {
+      const network = networkErrorFields(error)
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
-        : signal?.aborted === true
+        ? new ImageGenError('上游接口响应超时（240 秒），任务可能已在服务端开始处理，请先确认结果避免重复扣费', 'upstream-timeout')
+        : (signal?.aborted === true || isAbortError(error))
           ? new ImageGenError('任务已取消', 'cancelled')
-          : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid')
-      recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+          : !bodyRead
+            ? new ImageGenError(
+              `读取上游响应体中断：${redactDiagnosticText(network.detail)}${network.errorCode === undefined ? '' : ` [${network.errorCode}]`} · 请求地址 ${displayUrl(requestUrl)}`,
+              'upstream-unreachable',
+            )
+            : (!response.ok
+              ? classifyImageUpstreamError({
+                upstream,
+                model: params.model,
+                status: response.status,
+                rawMessage: responseText.trim() || `HTTP ${response.status}`,
+                fallbackCode: 'upstream-invalid',
+                fallbackMessage: `上游接口返回了非 JSON 响应（HTTP ${response.status}）`,
+              })
+              : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid'))
+      recordFailure(context, failure, {
+        status: response.status,
+        ...bodyRead ? { bodyExcerpt: responseText } : {},
+      })
       throw failure
     }
     if (!response.ok || payload === null || typeof payload !== 'object') {
@@ -1158,10 +1228,15 @@ async function requestOneImage(
       const protocolHint = response.status === 404 && /Images API is not supported|Unsupported action/i.test(rawMessage)
         ? '；提示：该中转接口可能需在渠道设置中切换为「Chat Completions」或「Gemini 原生」协议'
         : ''
-      const failure = new ImageGenError(
-        `${rawMessage}（HTTP ${response.status} · ${displayUrl(requestUrl)}${protocolHint}）`,
-        'upstream-rejected',
-      )
+      const failure = classifyImageUpstreamError({
+        upstream,
+        model: params.model,
+        status: response.status,
+        payload,
+        rawMessage,
+        requestUrl,
+        protocolHint,
+      })
       recordFailure(context, failure, {
         status: response.status,
         bodyExcerpt: responseText,
@@ -1174,7 +1249,7 @@ async function requestOneImage(
     const modelScopeTaskId = modelScope && typeof record.task_id === 'string' ? record.task_id.trim() : ''
     if (modelScopeTaskId !== '') {
       const taskBaseUrl = modelScopeTaskBaseUrl(baseUrl, upstream.apiUrlFull === true)
-      const taskItems = await pollAsyncTask(taskBaseUrl, upstream, modelScopeTaskId, signal, true)
+      const taskItems = await pollAsyncTask(taskBaseUrl, upstream, modelScopeTaskId, signal, true, params.model)
       if (taskItems.length === 0) throw new ImageGenError('魔搭异步任务已完成，但没有图片结果', 'upstream-empty')
       onStage?.('fetching')
       return Promise.all(taskItems.flatMap(imageItemsOf).map(item => fetchResultImage(item, upstream, signal, { errorCode: request.retryStickerDownload ? 'sticker-download-failed' : 'image-download-failed' })))
@@ -1188,7 +1263,7 @@ async function requestOneImage(
     }
     const asyncEntries = data.filter(entry => typeof entry.task_id === 'string' && entry.task_id.trim() !== '')
     if (asyncEntries.length > 0) {
-      const asyncRecords = (await Promise.all(asyncEntries.map(entry => pollAsyncTask(baseUrl, upstream, entry.task_id as string, signal)))).flat()
+      const asyncRecords = (await Promise.all(asyncEntries.map(entry => pollAsyncTask(baseUrl, upstream, entry.task_id as string, signal, false, params.model)))).flat()
       if (asyncRecords.length === 0) throw new ImageGenError('上游异步任务完成但没有图片结果', 'upstream-empty')
       onStage?.('fetching')
       return Promise.all(asyncRecords.flatMap(imageItemsOf).map(item => fetchResultImage(item, upstream, signal, { errorCode: request.retryStickerDownload ? 'sticker-download-failed' : 'image-download-failed' })))
@@ -1273,24 +1348,49 @@ async function generateQwenImage(
     }
 
     let payload: unknown
-    const responseText = await readResponseText(response)
+    let responseText = ''
+    let bodyRead = false
     try {
       // Budget stays armed through the body read (same rationale as the OpenAI path).
+      responseText = await readResponseText(response)
+      bodyRead = true
       payload = JSON.parse(responseText)
     } catch (error) {
+      const network = networkErrorFields(error)
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
-        : options.signal?.aborted === true
+        ? new ImageGenError('上游接口响应超时（240 秒），任务可能已在服务端开始处理，请先确认结果避免重复扣费', 'upstream-timeout')
+        : (options.signal?.aborted === true || isAbortError(error))
           ? new ImageGenError('任务已取消', 'cancelled')
-          : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid')
-      recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+          : !bodyRead
+            ? new ImageGenError(
+              `读取上游响应体中断：${redactDiagnosticText(network.detail)}${network.errorCode === undefined ? '' : ` [${network.errorCode}]`} · 请求地址 ${displayUrl(requestUrl)}`,
+              'upstream-unreachable',
+            )
+            : (!response.ok
+              ? classifyImageUpstreamError({
+                upstream,
+                model,
+                status: response.status,
+                rawMessage: responseText.trim() || `HTTP ${response.status}`,
+                fallbackCode: 'upstream-invalid',
+                fallbackMessage: `上游接口返回了非 JSON 响应（HTTP ${response.status}）`,
+              })
+              : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid'))
+      recordFailure(context, failure, {
+        status: response.status,
+        ...bodyRead ? { bodyExcerpt: responseText } : {},
+      })
       throw failure
     }
     if (!response.ok || payload === null || typeof payload !== 'object') {
-      const failure = new ImageGenError(
-        `${upstreamMessage(payload, response.status)}（HTTP ${response.status} · ${displayUrl(requestUrl)}）`,
-        'upstream-rejected',
-      )
+      const failure = classifyImageUpstreamError({
+        upstream,
+        model,
+        status: response.status,
+        payload,
+        rawMessage: upstreamMessage(payload, response.status),
+        requestUrl,
+      })
       recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
       throw failure
     }
@@ -1405,23 +1505,48 @@ async function generateMiniMaxImage(
     }
 
     let payload: unknown
-    const responseText = await readResponseText(response)
+    let responseText = ''
+    let bodyRead = false
     try {
+      responseText = await readResponseText(response)
+      bodyRead = true
       payload = JSON.parse(responseText)
     } catch (error) {
+      const network = networkErrorFields(error)
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
-        : options.signal?.aborted === true
+        ? new ImageGenError('上游接口响应超时（240 秒），任务可能已在服务端开始处理，请先确认结果避免重复扣费', 'upstream-timeout')
+        : (options.signal?.aborted === true || isAbortError(error))
           ? new ImageGenError('任务已取消', 'cancelled')
-          : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid')
-      recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+          : !bodyRead
+            ? new ImageGenError(
+              `读取上游响应体中断：${redactDiagnosticText(network.detail)}${network.errorCode === undefined ? '' : ` [${network.errorCode}]`} · 请求地址 ${displayUrl(requestUrl)}`,
+              'upstream-unreachable',
+            )
+            : (!response.ok
+              ? classifyImageUpstreamError({
+                upstream,
+                model,
+                status: response.status,
+                rawMessage: responseText.trim() || `HTTP ${response.status}`,
+                fallbackCode: 'upstream-invalid',
+                fallbackMessage: `上游接口返回了非 JSON 响应（HTTP ${response.status}）`,
+              })
+              : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid'))
+      recordFailure(context, failure, {
+        status: response.status,
+        ...bodyRead ? { bodyExcerpt: responseText } : {},
+      })
       throw failure
     }
     if (payload === null || typeof payload !== 'object') {
-      const failure = new ImageGenError(
-        `${upstreamMessage(payload, response.status)}（HTTP ${response.status} · ${displayUrl(requestUrl)}）`,
-        'upstream-rejected',
-      )
+      const failure = classifyImageUpstreamError({
+        upstream,
+        model,
+        status: response.status,
+        payload,
+        rawMessage: upstreamMessage(payload, response.status),
+        requestUrl,
+      })
       recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
       throw failure
     }
@@ -1431,13 +1556,34 @@ async function generateMiniMaxImage(
       const status = (baseResp as Record<string, unknown>).status_code
       if (typeof status === 'number' && status !== 0) {
         const msg = (baseResp as Record<string, unknown>).status_msg
-        throw new ImageGenError(
-          `MiniMax 拒绝请求（${status}）：${typeof msg === 'string' && msg !== '' ? msg : 'unknown error'}`,
-          status === 1004 || status === 2049 ? 'upstream-unauthorized' : 'upstream-rejected',
-        )
+        const statusMsg = typeof msg === 'string' && msg !== '' ? msg : 'unknown error'
+        const failure = classifyImageUpstreamError({
+          upstream,
+          model,
+          status: response.ok ? undefined : response.status,
+          code: status,
+          payload,
+          rawMessage: `MiniMax ${status}: ${statusMsg}`,
+          fallbackCode: status === 1004 || status === 2049 ? 'upstream-unauthorized' : 'upstream-rejected',
+          fallbackMessage: `MiniMax 拒绝请求（${status}）：${statusMsg}`,
+        })
+        recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+        throw failure
       }
     }
-    if (!response.ok) throw new ImageGenError(upstreamMessage(payload, response.status), 'upstream-rejected')
+    if (!response.ok) {
+      const rawMessage = upstreamMessage(payload, response.status)
+      const failure = classifyImageUpstreamError({
+        upstream,
+        model,
+        status: response.status,
+        payload,
+        rawMessage,
+        fallbackMessage: rawMessage,
+      })
+      recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+      throw failure
+    }
 
     const data = record.data
     const b64s = data !== null && typeof data === 'object' && Array.isArray((data as Record<string, unknown>).image_base64)
@@ -1521,8 +1667,29 @@ async function generateGeminiNative(
     text = await response.text()
     let payload: Record<string, unknown>
     try { payload = JSON.parse(text) as Record<string, unknown> }
-    catch { throw new ImageGenError(`Gemini 返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid') }
-    if (!response.ok || !payload || typeof payload !== 'object' || payload.error) throw new ImageGenError(`${upstreamMessage(payload, response.status)}（HTTP ${response.status} · ${displayUrl(url)}）`, 'upstream-rejected')
+    catch {
+      if (!response.ok) {
+        throw classifyImageUpstreamError({
+          upstream,
+          model,
+          status: response.status,
+          rawMessage: text.trim() || `HTTP ${response.status}`,
+          fallbackCode: 'upstream-invalid',
+          fallbackMessage: `Gemini 返回了非 JSON 响应（HTTP ${response.status}）`,
+        })
+      }
+      throw new ImageGenError(`Gemini 返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid')
+    }
+    if (!response.ok || !payload || typeof payload !== 'object' || payload.error) {
+      throw classifyImageUpstreamError({
+        upstream,
+        model,
+        status: response.status,
+        payload,
+        rawMessage: redactDiagnosticText(upstreamMessage(payload, response.status), 1200),
+        requestUrl: url,
+      })
+    }
     const candidates = Array.isArray(payload.candidates) ? payload.candidates : []
     const notes: string[] = []
     for (const raw of candidates) {
@@ -1535,7 +1702,10 @@ async function generateGeminiNative(
         if (typeof inline?.data === 'string' && inline.data !== '') records.push({ b64_json: inline.data })
         else if (typeof (file?.fileUri ?? file?.file_uri) === 'string') {
           const resultUrl = String(file!.fileUri ?? file!.file_uri)
-          if (new URL(resultUrl).protocol !== 'https:') throw new ImageGenError('Gemini 返回的图片下载地址需要使用 HTTPS', 'upstream-invalid')
+          let parsedResultUrl: URL
+          try { parsedResultUrl = new URL(resultUrl) }
+          catch { throw new ImageGenError('Gemini 返回了无效的图片下载地址', 'upstream-invalid') }
+          if (parsedResultUrl.protocol !== 'https:') throw new ImageGenError('Gemini 返回的图片下载地址需要使用 HTTPS', 'upstream-invalid')
           records.push({ url: resultUrl })
         }
         else if (typeof part.text === 'string') notes.push(part.text)
@@ -1544,14 +1714,15 @@ async function generateGeminiNative(
     }
     if (records.length === 0) {
       const feedback = payload.promptFeedback as { blockReason?: string } | undefined
-      throw new ImageGenError(notes.join('\n').slice(0, 1200) || feedback?.blockReason || 'Gemini 响应中没有可下载的图片', 'upstream-empty')
+      const safeNotes = notes.length > 0 ? redactDiagnosticText(notes.join('\n'), 1200) : ''
+      throw new ImageGenError(safeNotes || feedback?.blockReason || 'Gemini 响应中没有可下载的图片', 'upstream-empty')
     }
   } catch (error) {
     const network = networkErrorFields(error)
     const failure = error instanceof ImageGenError ? error
-      : isBudgetTimeout(error) ? new ImageGenError('Gemini 接口响应超时（300 秒）', 'upstream-timeout')
-        : signal?.aborted ? new ImageGenError('任务已取消', 'cancelled')
-          : new ImageGenError(`无法连接 Gemini 接口：${network.detail} · ${displayUrl(url)}`, 'upstream-unreachable')
+      : isBudgetTimeout(error) ? new ImageGenError('Gemini 接口响应超时（300 秒），任务可能已在服务端开始处理，请先确认结果避免重复扣费', 'upstream-timeout')
+        : (signal?.aborted || isAbortError(error)) ? new ImageGenError('任务已取消', 'cancelled')
+          : new ImageGenError(`无法连接 Gemini 接口：${redactDiagnosticText(network.detail)} · ${displayUrl(url)}`, 'upstream-unreachable')
     recordFailure(context, failure, { status: response?.status, bodyExcerpt: text })
     throw failure
   } finally { budget.dispose() }
@@ -1626,23 +1797,48 @@ async function requestOneChatImage(
 
     let payload: unknown
     // Parsing reads the RAW body: a chat image response carries base64 images.
-    const responseText = await readResponseText(response)
+    let responseText = ''
+    let bodyRead = false
     try {
+      responseText = await readResponseText(response)
+      bodyRead = true
       payload = JSON.parse(responseText)
     } catch (error) {
+      const network = networkErrorFields(error)
       const failure = isBudgetTimeout(error)
-        ? new ImageGenError('上游接口响应超时（240 秒）', 'upstream-timeout')
-        : signal?.aborted === true
+        ? new ImageGenError('上游接口响应超时（240 秒），任务可能已在服务端开始处理，请先确认结果避免重复扣费', 'upstream-timeout')
+        : (signal?.aborted === true || isAbortError(error))
           ? new ImageGenError('任务已取消', 'cancelled')
-          : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid')
-      recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
+          : !bodyRead
+            ? new ImageGenError(
+              `读取上游响应体中断：${redactDiagnosticText(network.detail)}${network.errorCode === undefined ? '' : ` [${network.errorCode}]`} · 请求地址 ${displayUrl(requestUrl)}`,
+              'upstream-unreachable',
+            )
+            : (!response.ok
+              ? classifyImageUpstreamError({
+                upstream,
+                model: wireModel(request),
+                status: response.status,
+                rawMessage: responseText.trim() || `HTTP ${response.status}`,
+                fallbackCode: 'upstream-invalid',
+                fallbackMessage: `上游接口返回了非 JSON 响应（HTTP ${response.status}）`,
+              })
+              : new ImageGenError(`上游接口返回了非 JSON 响应（HTTP ${response.status}）`, 'upstream-invalid'))
+      recordFailure(context, failure, {
+        status: response.status,
+        ...bodyRead ? { bodyExcerpt: responseText } : {},
+      })
       throw failure
     }
     if (!response.ok || payload === null || typeof payload !== 'object') {
-      const failure = new ImageGenError(
-        `${upstreamMessage(payload, response.status)}（HTTP ${response.status} · ${displayUrl(requestUrl)}）`,
-        'upstream-rejected',
-      )
+      const failure = classifyImageUpstreamError({
+        upstream,
+        model: wireModel(request),
+        status: response.status,
+        payload,
+        rawMessage: redactDiagnosticText(upstreamMessage(payload, response.status), 1200),
+        requestUrl,
+      })
       recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
       throw failure
     }
@@ -1650,7 +1846,15 @@ async function requestOneChatImage(
     const items = chatImageItemsOf(payload as Record<string, unknown>)
     if (items.length === 0) {
       const detail = chatErrorTextOf(payload as Record<string, unknown>)
-      const failure = new ImageGenError(detail?.slice(0, 1200) || 'Chat Completions 响应中没有可用的图片结果', 'upstream-empty')
+      const safeDetail = detail ? redactDiagnosticText(detail, 1200) : ''
+      const failure = classifyImageUpstreamError({
+        upstream,
+        model: wireModel(request),
+        payload,
+        rawMessage: safeDetail || 'Chat Completions 响应中没有可用的图片结果',
+        fallbackCode: 'upstream-empty',
+        fallbackMessage: safeDetail || 'Chat Completions 响应中没有可用的图片结果',
+      })
       recordFailure(context, failure, { status: response.status, bodyExcerpt: responseText })
       throw failure
     }
@@ -1731,8 +1935,28 @@ function displayUrl(url: string): string {
     const parsed = new URL(url)
     return `${parsed.origin}${parsed.pathname}`
   } catch {
-    return url.split('?')[0] ?? url
+    return url.split(/[?#]/, 1)[0] ?? url
   }
+}
+
+/** 诊断摘要入库前额外剥离响应体中的完整签名下载 URL 查询串，防止自定义签名参数绕过落盘。 */
+function sanitizeEngineDiagnosticExcerpt(value: string | undefined): string | undefined {
+  if (value === undefined || value === '') return undefined
+  // 将 JSON 下载字段值或文本中带查询串的下载 URL 去除 query/hash，再经过统一凭据脱敏。
+  const strippedFields = value.replace(
+    /("(?:fileUri|file_uri|fileUrl|file_url|url|image_url|imageUrl|output_url|outputUrl|download_url|downloadUrl|signed_url|signedUrl)"\s*:\s*"https?:\/\/[^"?#\s"]+)[?#][^"\s]*"/gi,
+    '$1?<redacted>"',
+  )
+  const strippedSignedUrls = strippedFields.replace(
+    /(https?:\/\/[^\s"'<>)\]}]+)\?([^\s"'<>)\]}]+)/gi,
+    (full, base: string, query: string) => {
+      if (/(?:signature|credential|security-token|googleaccessid|awsaccesskeyid|ossaccesskeyid|q-signature|key-pair-id|api[_-]?key|apikey|token|sig=|auth)/i.test(query)) {
+        return `${base}?<redacted>`
+      }
+      return full
+    },
+  )
+  return redactDiagnosticText(strippedSignedUrls)
 }
 
 /**
@@ -1767,13 +1991,13 @@ function recordFailure(context: AttemptContext, error: ImageGenError, options: {
     channel: context.channel,
     model: context.model,
     mode: context.mode,
-    url: context.url,
+    url: displayUrl(context.url),
     method: context.method,
     status: options.status,
     errorCode: network.errorCode,
     failureCode: error.code,
-    message: error.message,
-    bodyExcerpt: options.bodyExcerpt,
+    message: sanitizeEngineDiagnosticExcerpt(error.message) ?? error.message,
+    bodyExcerpt: sanitizeEngineDiagnosticExcerpt(options.bodyExcerpt),
     requestExcerpt: context.requestExcerpt,
     requestBytes: context.requestBytes,
     responseBytes: options.responseBytes,
@@ -1826,6 +2050,55 @@ function requestExcerptFor(request: GenerateRequest, body: BodyInit | undefined)
   }
   if (request.image !== undefined) shape.referenceImages = 1 + (request.images?.length ?? 0)
   return excerptOf(shape)
+}
+
+/** 统一识别生图通道上游余额/额度不足与拥挤限流，并保持既有单测的 wire code 兼容。 */
+function classifyImageUpstreamError(options: {
+  upstream: UpstreamConfig
+  model?: string
+  status?: number
+  code?: string | number
+  payload?: unknown
+  rawMessage: string
+  requestUrl?: string
+  protocolHint?: string
+  fallbackCode?: string
+  fallbackMessage?: string
+}): ImageGenError {
+  const kind = classifyUpstreamError({
+    status: options.status,
+    code: options.code,
+    payload: options.payload,
+    message: options.rawMessage,
+  })
+  if (kind === 'quota') {
+    return new ImageGenError(
+      formatImageQuotaError({
+        channelName: options.upstream.channelName,
+        model: options.model,
+        status: options.status,
+        detail: options.rawMessage,
+      }),
+      'upstream-quota',
+    )
+  }
+  if (kind === 'overloaded') {
+    return new ImageGenError(
+      formatImageOverloadedError({
+        channelName: options.upstream.channelName,
+        model: options.model,
+        status: options.status,
+        detail: options.rawMessage,
+      }),
+      options.fallbackCode ?? 'upstream-rejected',
+    )
+  }
+  const message = options.fallbackMessage ?? (
+    options.requestUrl !== undefined && options.status !== undefined
+      ? `${options.rawMessage}（HTTP ${options.status} · ${displayUrl(options.requestUrl)}${options.protocolHint ?? ''}）`
+      : options.rawMessage
+  )
+  return new ImageGenError(message, options.fallbackCode ?? 'upstream-rejected')
 }
 
 /** Human-readable failure message from an upstream error payload. */

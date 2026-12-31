@@ -125,7 +125,7 @@ export function sanitizeDisplayUrl(rawUrl: string): string {
     const parsed = new URL(rawUrl)
     return `${parsed.origin}${parsed.pathname}`
   } catch {
-    return rawUrl.split('?')[0] ?? rawUrl
+    return rawUrl.split(/[?#]/, 1)[0] ?? rawUrl
   }
 }
 
@@ -139,9 +139,11 @@ export function isPresignedResultUrl(value: string): boolean {
   }
   const params = new Set(Array.from(url.searchParams.keys(), key => key.toLowerCase()))
   if (params.has('x-goog-signature') || params.has('x-goog-credential')) return true
-  if (params.has('x-amz-signature') || params.has('x-amz-credential')) return true
+  if (params.has('x-amz-signature') || params.has('x-amz-credential') || params.has('x-amz-security-token')) return true
+  if (params.has('q-signature') || params.has('ossaccesskeyid') || params.has('x-oss-signature')) return true
+  if (params.has('sig') && (params.has('se') || params.has('sp') || params.has('sv'))) return true
   return params.has('signature') && (
-    params.has('expires') || params.has('googleaccessid') || params.has('awsaccesskeyid')
+    params.has('expires') || params.has('googleaccessid') || params.has('awsaccesskeyid') || params.has('key-pair-id')
   )
 }
 
@@ -156,8 +158,118 @@ export function isSameOriginUrl(value: string, apiUrl: string): boolean {
 
 /** 判断是否属于本机回环地址（永不走外部代理）。 */
 function isLoopbackHost(hostname: string): boolean {
-  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '')
-  return lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower.endsWith('.local')
+  const lower = hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  return lower === 'localhost'
+    || lower.endsWith('.localhost')
+    || lower === '127.0.0.1'
+    || lower.startsWith('127.')
+    || lower === '::1'
+    || lower.endsWith('.local')
+}
+
+function parseIpv4Octets(ip: string): [number, number, number, number] | undefined {
+  const parts = ip.split('.')
+  if (parts.length !== 4) return undefined
+  const nums = parts.map(p => (/^\d+$/.test(p) ? Number(p) : Number.NaN))
+  if (nums.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return undefined
+  return [nums[0]!, nums[1]!, nums[2]!, nums[3]!]
+}
+
+function isPrivateOrLoopbackIpv4(ip: string): boolean {
+  const octets = parseIpv4Octets(ip)
+  if (!octets) return false
+  const [a, b, c] = octets
+  if (a === 0 || a === 10 || a === 127) return true
+  if (a === 100 && b >= 64 && b <= 127) return true
+  if (a === 169 && b === 254) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true
+  if (a === 192 && b === 168) return true
+  if (a === 198 && (b === 18 || b === 19)) return true
+  if (a === 198 && b === 51 && c === 100) return true
+  if (a === 203 && b === 0 && c === 113) return true
+  if (a >= 224) return true
+  return false
+}
+
+function expandIpv6(raw: string): number[] | undefined {
+  let ip = raw.toLowerCase().replace(/^\[|\]$/g, '')
+  const zoneIdx = ip.indexOf('%')
+  if (zoneIdx >= 0) ip = ip.slice(0, zoneIdx)
+  const lastColon = ip.lastIndexOf(':')
+  if (lastColon >= 0 && ip.slice(lastColon + 1).includes('.')) {
+    const v4 = parseIpv4Octets(ip.slice(lastColon + 1))
+    if (!v4) return undefined
+    const hi = ((v4[0] << 8) | v4[1]).toString(16)
+    const lo = ((v4[2] << 8) | v4[3]).toString(16)
+    ip = `${ip.slice(0, lastColon + 1)}${hi}:${lo}`
+  }
+  const halves = ip.split('::')
+  if (halves.length > 2) return undefined
+  const parseGroup = (part: string): number[] | undefined => {
+    if (part === '') return []
+    const items = part.split(':')
+    const out: number[] = []
+    for (const item of items) {
+      if (!/^[0-9a-f]{1,4}$/.test(item)) return undefined
+      out.push(Number.parseInt(item, 16))
+    }
+    return out
+  }
+  const left = parseGroup(halves[0]!)
+  if (!left) return undefined
+  if (halves.length === 1) return left.length === 8 ? left : undefined
+  const right = parseGroup(halves[1]!)
+  if (!right) return undefined
+  const missing = 8 - (left.length + right.length)
+  if (missing < 1) return undefined
+  return [...left, ...new Array<number>(missing).fill(0), ...right]
+}
+
+/** 判断 IP（支持 IPv4、IPv6、IPv4-mapped IPv6 与 NAT64）是否属于回环、链路本地或私网地址。 */
+export function isPrivateOrLoopbackIp(rawIp: string): boolean {
+  const ip = rawIp.trim().replace(/^\[|\]$/g, '')
+  const zoneStripped = ip.includes('%') ? ip.slice(0, ip.indexOf('%')) : ip
+  const kind = net.isIP(zoneStripped)
+  if (kind === 4) return isPrivateOrLoopbackIpv4(zoneStripped)
+  if (kind === 6) {
+    const g = expandIpv6(ip)
+    if (!g) return true
+    const headZero = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0
+    if (headZero && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true
+    if (headZero && (g[5] === 0xffff || g[5] === 0)) {
+      const embedded = `${g[6]! >> 8}.${g[6]! & 0xff}.${g[7]! >> 8}.${g[7]! & 0xff}`
+      return isPrivateOrLoopbackIpv4(embedded)
+    }
+    if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0 && g[3] === 0 && g[4] === 0 && g[5] === 0) {
+      const embedded = `${g[6]! >> 8}.${g[6]! & 0xff}.${g[7]! >> 8}.${g[7]! & 0xff}`
+      return isPrivateOrLoopbackIpv4(embedded)
+    }
+    if ((g[0]! & 0xfe00) === 0xfc00) return true
+    if ((g[0]! & 0xffc0) === 0xfe80) return true
+    if ((g[0]! & 0xffc0) === 0xfec0) return true
+    if ((g[0]! & 0xff00) === 0xff00) return true
+    if (g[0] === 0x0100 && g[1] === 0 && g[2] === 0 && g[3] === 0) return true
+    if (g[0] === 0x2001 && g[1] === 0x0db8) return true
+    return false
+  }
+  return false
+}
+
+/** 判断主机名本身是否指向回环、本地域或私网/元数据地址。 */
+function isPrivateOrLoopbackHostname(hostname: string): boolean {
+  const clean = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
+  if (!clean) return true
+  if (isPrivateOrLoopbackIp(clean)) return true
+  return clean === 'localhost'
+    || clean.endsWith('.localhost')
+    || clean.endsWith('.local')
+    || clean.endsWith('.internal')
+}
+
+function isHostLocalOrPrivate(hostname: string, resolved: Array<{ address: string; family: 4 | 6 }>): boolean {
+  if (isPrivateOrLoopbackHostname(hostname)) return true
+  return resolved.some(row => isPrivateOrLoopbackIp(row.address))
 }
 
 /** 判断域名是否命中 NO_PROXY / Windows ProxyOverride 规则。 */
@@ -315,6 +427,7 @@ interface SingleAttemptState {
   contentType?: string
   finalUrl: string
   resumed: boolean
+  usedProxy: boolean
 }
 
 interface SingleAttemptError extends Error {
@@ -459,6 +572,11 @@ async function executeDownloadAttempt(
     requireHttps?: boolean
     address?: { address: string; family: 4 | 6 }
     proxy?: ProxyEndpoint
+    preferProxy: boolean
+    ipIndex: number
+    allowPrivateRedirects: boolean
+    resolveHost: (hostname: string) => Promise<Array<{ address: string; family: 4 | 6 }>>
+    detectProxy: (url: URL) => Promise<ProxyEndpoint | undefined>
     closeConnection?: boolean
     connectTimeoutMs: number
     idleTimeoutMs: number
@@ -627,11 +745,51 @@ async function executeDownloadAttempt(
       clearTimeout(connectTimer)
       const status = res.statusCode ?? 0
 
-      // 跟随重定向
-      if ([301, 302, 303, 307, 308].includes(status) && typeof res.headers.location === 'string' && redirectsLeft > 0) {
-        const nextUrl = new URL(res.headers.location, parsed).toString()
-        res.resume()
-        finish(() => resolve({ redirect: nextUrl }))
+      // 跟随重定向（捕获非法 Location 避免崩进程，并在跳转前显式释放旧 HTTPS 代理套接字）
+      if ([301, 302, 303, 307, 308].includes(status) && typeof res.headers.location === 'string') {
+        if (redirectsLeft <= 0) {
+          destroyAll()
+          finish(() => reject(makeAttemptError('图片下载地址重定向次数过多', {
+            stage: 'invalid',
+            httpStatus: status,
+            errorCode: 'ERR_TOO_MANY_REDIRECTS',
+            host: parsed.hostname,
+            hadAuth: forwardKey,
+            receivedBytes: state.receivedBytes,
+            totalBytes: state.expectedTotalBytes,
+          })))
+          return
+        }
+        const rawLocation = res.headers.location.trim()
+        let nextUrl: string
+        try {
+          if (!rawLocation) throw new TypeError('Empty redirect location')
+          nextUrl = new URL(rawLocation, parsed).toString()
+        } catch {
+          destroyAll()
+          finish(() => reject(makeAttemptError('图片下载重定向 Location 头格式无效', {
+            stage: 'invalid',
+            httpStatus: status,
+            errorCode: 'ERR_INVALID_REDIRECT_URL',
+            host: parsed.hostname,
+            hadAuth: forwardKey,
+            receivedBytes: state.receivedBytes,
+            totalBytes: state.expectedTotalBytes,
+          })))
+          return
+        }
+        finish(() => {
+          res.on('error', () => {})
+          if (proxyTlsSocket) {
+            proxyTlsSocket.on('error', () => {})
+            try { res.destroy() } catch { /* ignore */ }
+            try { req?.destroy() } catch { /* ignore */ }
+            try { proxyTlsSocket.destroy() } catch { /* ignore */ }
+          } else {
+            res.resume()
+          }
+          resolve({ redirect: nextUrl })
+        })
         return
       }
 
@@ -853,14 +1011,91 @@ async function executeDownloadAttempt(
   })
 
   if (outcome.redirect) {
-    // 重定向到新地址时重置缓冲，沿用相同代理策略
+    let nextParsed: URL
+    try {
+      nextParsed = new URL(outcome.redirect)
+    } catch {
+      throw makeAttemptError('图片下载重定向目标地址无效', {
+        stage: 'invalid',
+        errorCode: 'ERR_INVALID_REDIRECT_URL',
+        host: parsed.hostname,
+        hadAuth: forwardKey,
+        receivedBytes: state.receivedBytes,
+        totalBytes: state.expectedTotalBytes,
+      })
+    }
+    if (nextParsed.protocol !== 'http:' && nextParsed.protocol !== 'https:') {
+      throw makeAttemptError('图片下载重定向协议不受支持', {
+        stage: 'invalid',
+        errorCode: 'ERR_INVALID_REDIRECT_PROTOCOL',
+        host: nextParsed.hostname,
+        hadAuth: false,
+        receivedBytes: state.receivedBytes,
+        totalBytes: state.expectedTotalBytes,
+      })
+    }
+    if (options.requireHttps && nextParsed.protocol !== 'https:') {
+      throw makeAttemptError('图片下载重定向需要使用 HTTPS', {
+        stage: 'invalid',
+        errorCode: 'ERR_INSECURE_REDIRECT',
+        host: nextParsed.hostname,
+        hadAuth: false,
+        receivedBytes: state.receivedBytes,
+        totalBytes: state.expectedTotalBytes,
+      })
+    }
+    // 防重定向 SSRF：若初始 URL 非回环/私网地址，禁止 301/302 跳往回环/链路本地/私网 IP
+    if (!options.allowPrivateRedirects && isPrivateOrLoopbackHostname(nextParsed.hostname)) {
+      throw makeAttemptError(`禁止重定向到本机或私网地址（${nextParsed.hostname}）`, {
+        stage: 'invalid',
+        errorCode: 'REDIRECT_BLOCKED_PRIVATE',
+        host: nextParsed.hostname,
+        hadAuth: false,
+        receivedBytes: state.receivedBytes,
+        totalBytes: state.expectedTotalBytes,
+      })
+    }
+
+    const crossHost = nextParsed.hostname.toLowerCase() !== parsed.hostname.toLowerCase()
+    const crossProtocol = nextParsed.protocol !== parsed.protocol
+    let nextAddress = options.address
+    let nextProxy = options.proxy
+    if (crossHost || crossProtocol) {
+      // 跨域名重定向必须清空旧域名 IP，按新目标域名重新决定直连 IP 与代理策略
+      nextAddress = undefined
+      const [resolvedNext, detectedNextProxy] = await Promise.all([
+        options.resolveHost(nextParsed.hostname),
+        options.detectProxy(nextParsed),
+      ])
+      if (!options.allowPrivateRedirects && resolvedNext.some(row => isPrivateOrLoopbackIp(row.address))) {
+        throw makeAttemptError(`禁止重定向到解析为本机或私网 IP 的域名（${nextParsed.hostname}）`, {
+          stage: 'invalid',
+          errorCode: 'REDIRECT_BLOCKED_PRIVATE',
+          host: nextParsed.hostname,
+          hadAuth: false,
+          receivedBytes: state.receivedBytes,
+          totalBytes: state.expectedTotalBytes,
+        })
+      }
+      nextProxy = options.preferProxy ? detectedNextProxy : undefined
+      if (!nextProxy && resolvedNext.length > 0) {
+        nextAddress = resolvedNext[options.ipIndex % resolvedNext.length]
+      }
+    }
+
+    // 重定向到新地址时重置缓冲，使用针对新目标重新计算的 IP 与代理策略
     state.partialChunks = []
     state.receivedBytes = 0
     state.expectedTotalBytes = undefined
     state.acceptsRanges = false
     state.etag = undefined
     state.finalUrl = outcome.redirect
-    return executeDownloadAttempt(outcome.redirect, state, options, redirectsLeft - 1)
+    state.usedProxy = Boolean(nextProxy)
+    return executeDownloadAttempt(outcome.redirect, state, {
+      ...options,
+      address: nextAddress,
+      proxy: nextProxy,
+    }, redirectsLeft - 1)
   }
   return outcome.buffer!
 }
@@ -917,34 +1152,52 @@ export async function downloadResultImageBuffer(
   const maxAttemptMs = options.maxAttemptMs ?? 135_000
   const deadline = Date.now() + totalTimeoutMs
 
-  const [addresses, proxy] = await Promise.all([
-    resolveAddresses(parsed.hostname),
-    detectProxyForUrl(parsed, options.proxyOverride),
-  ])
+  const addressCache = new Map<string, Array<{ address: string; family: 4 | 6 }>>()
+  const proxyCache = new Map<string, ProxyEndpoint | undefined>()
+  const getAddresses = async (hostname: string): Promise<Array<{ address: string; family: 4 | 6 }>> => {
+    const key = hostname.toLowerCase()
+    const cached = addressCache.get(key)
+    if (cached !== undefined) return cached
+    const resolved = await resolveAddresses(hostname)
+    addressCache.set(key, resolved)
+    return resolved
+  }
+  const getProxyFor = async (url: URL): Promise<ProxyEndpoint | undefined> => {
+    const key = `${url.protocol}//${url.hostname.toLowerCase()}`
+    if (proxyCache.has(key)) return proxyCache.get(key)
+    const detected = await detectProxyForUrl(url, options.proxyOverride)
+    proxyCache.set(key, detected)
+    return detected
+  }
 
-  // 组装最多 4 轮渐进式策略：
+  const [initialAddresses, initialProxy] = await Promise.all([
+    getAddresses(parsed.hostname),
+    getProxyFor(parsed),
+  ])
+  const allowPrivateRedirects = isHostLocalOrPrivate(parsed.hostname, initialAddresses)
+
+  // 组装最多 4 轮渐进式策略（仅定义策略位，不固化初始域名 IP，避免跨域名重定向后外层重试仍连旧 IP）：
   // - 有系统代理时：先直连尝试 -> 若失败/超时立即切系统代理 -> 再轮换直连 IP -> 再试代理
   // - 无系统代理时：在全部解析 IP 间轮换直连，保留断点续传与流式活跃保活
   interface PlanStep {
-    proxy?: ProxyEndpoint
-    address?: { address: string; family: 4 | 6 }
+    preferProxy: boolean
+    ipIndex: number
     connectMs: number
     idleMs: number
     closeConnection: boolean
   }
-  const ipAt = (idx: number) => (addresses.length > 0 ? addresses[idx % addresses.length] : undefined)
-  const plan: PlanStep[] = proxy
+  const plan: PlanStep[] = initialProxy
     ? [
-        { address: ipAt(0), connectMs: Math.min(connectTimeoutMs, 18_000), idleMs: idleTimeoutMs, closeConnection: false },
-        { proxy, connectMs: connectTimeoutMs, idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
-        { address: ipAt(1), connectMs: connectTimeoutMs, idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
-        { proxy, connectMs: connectTimeoutMs, idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
+        { preferProxy: false, ipIndex: 0, connectMs: Math.min(connectTimeoutMs, 18_000), idleMs: idleTimeoutMs, closeConnection: false },
+        { preferProxy: true, ipIndex: 0, connectMs: connectTimeoutMs, idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
+        { preferProxy: false, ipIndex: 1, connectMs: connectTimeoutMs, idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
+        { preferProxy: true, ipIndex: 1, connectMs: connectTimeoutMs, idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
       ]
     : [
-        { address: ipAt(0), connectMs: connectTimeoutMs, idleMs: idleTimeoutMs, closeConnection: false },
-        { address: ipAt(1), connectMs: connectTimeoutMs, idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
-        { address: ipAt(0), connectMs: Math.max(connectTimeoutMs, 30_000), idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
-        { address: ipAt(1), connectMs: Math.max(connectTimeoutMs, 30_000), idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
+        { preferProxy: false, ipIndex: 0, connectMs: connectTimeoutMs, idleMs: idleTimeoutMs, closeConnection: false },
+        { preferProxy: false, ipIndex: 1, connectMs: connectTimeoutMs, idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
+        { preferProxy: false, ipIndex: 0, connectMs: Math.max(connectTimeoutMs, 30_000), idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
+        { preferProxy: false, ipIndex: 1, connectMs: Math.max(connectTimeoutMs, 30_000), idleMs: Math.max(idleTimeoutMs, 30_000), closeConnection: true },
       ]
 
   const state: SingleAttemptState = {
@@ -953,6 +1206,7 @@ export async function downloadResultImageBuffer(
     acceptsRanges: false,
     finalUrl: rawUrl,
     resumed: false,
+    usedProxy: false,
   }
 
   let lastErr: SingleAttemptError | undefined
@@ -965,13 +1219,54 @@ export async function downloadResultImageBuffer(
     const step = plan[i]!
     const startedAt = Date.now()
     attemptCount++
+    let currentUrl: URL
+    try {
+      currentUrl = new URL(state.finalUrl)
+    } catch {
+      lastErr = makeAttemptError('无效图片下载地址', {
+        stage: 'invalid',
+        host: parsed.hostname,
+        hadAuth: false,
+        receivedBytes: state.receivedBytes,
+        totalBytes: state.expectedTotalBytes,
+      })
+      break
+    }
+    const [currentAddresses, currentProxy] = await Promise.all([
+      getAddresses(currentUrl.hostname),
+      getProxyFor(currentUrl),
+    ])
+    if (!allowPrivateRedirects && isHostLocalOrPrivate(currentUrl.hostname, currentAddresses)) {
+      lastErr = makeAttemptError(`禁止重定向到本机或私网地址（${currentUrl.hostname}）`, {
+        stage: 'invalid',
+        errorCode: 'REDIRECT_BLOCKED_PRIVATE',
+        host: currentUrl.hostname,
+        hadAuth: false,
+        receivedBytes: state.receivedBytes,
+        totalBytes: state.expectedTotalBytes,
+      })
+      break
+    }
+    // 若重定向到了需要代理的新域名，偶数重试轮次（i=1/3）同样允许走代理兜底
+    const wantProxy = step.preferProxy || (!initialProxy && Boolean(currentProxy) && (i === 1 || i === 3))
+    const stepProxy = wantProxy ? currentProxy : undefined
+    const stepAddress = stepProxy
+      ? undefined
+      : (currentAddresses.length > 0 ? currentAddresses[step.ipIndex % currentAddresses.length] : undefined)
+    state.usedProxy = Boolean(stepProxy)
+
     try {
       const buffer = await executeDownloadAttempt(state.finalUrl, state, {
         apiUrl: options.apiUrl,
         apiKey: options.apiKey,
         requireHttps: options.requireHttps,
-        address: step.proxy ? undefined : step.address,
-        proxy: step.proxy,
+        address: stepAddress,
+        proxy: stepProxy,
+        preferProxy: wantProxy,
+        ipIndex: step.ipIndex,
+        allowPrivateRedirects,
+        resolveHost: getAddresses,
+        detectProxy: getProxyFor,
         closeConnection: step.closeConnection,
         connectTimeoutMs: Math.min(step.connectMs, remaining),
         idleTimeoutMs: Math.min(step.idleMs, remaining),
@@ -982,7 +1277,7 @@ export async function downloadResultImageBuffer(
         buffer,
         contentType: state.contentType,
         finalUrl: state.finalUrl,
-        usedProxy: Boolean(step.proxy),
+        usedProxy: state.usedProxy,
         resumed: state.resumed,
         attempts: attemptCount,
       }
@@ -990,24 +1285,24 @@ export async function downloadResultImageBuffer(
       if (options.signal?.aborted) throw error
       const attemptErr = error as SingleAttemptError
       lastErr = attemptErr
-      const routeTag = step.proxy
-        ? `系统代理 ${step.proxy.host}:${step.proxy.port}`
-        : step.address
-          ? `直连 ${step.address.address}`
+      const routeTag = stepProxy
+        ? `系统代理 ${stepProxy.host}:${stepProxy.port}`
+        : stepAddress
+          ? `直连 ${stepAddress.address}`
           : '直连'
       const progressTag = attemptErr.receivedBytes > 0
         ? ` · 已收 ${formatMB(attemptErr.receivedBytes)}${attemptErr.totalBytes ? `/${formatMB(attemptErr.totalBytes)}` : ''}`
         : ''
       options.onAttemptFailure?.({
         url: sanitizeDisplayUrl(state.finalUrl),
-        host: attemptErr.host || parsed.hostname,
+        host: attemptErr.host || currentUrl.hostname,
         status: attemptErr.httpStatus,
         errorCode: attemptErr.errorCode,
         message: `[${routeTag}] ${attemptErr.message}${progressTag}`,
         bodyExcerpt: attemptErr.bodyExcerpt,
         durationMs: Date.now() - startedAt,
         hadAuth: Boolean(attemptErr.hadAuth),
-        usedProxy: Boolean(step.proxy),
+        usedProxy: state.usedProxy,
         receivedBytes: attemptErr.receivedBytes ?? 0,
         totalBytes: attemptErr.totalBytes,
       })
@@ -1016,7 +1311,14 @@ export async function downloadResultImageBuffer(
       const st = attemptErr.httpStatus
       if (st && st !== 408 && st !== 429 && st < 500) {
         // 例外：直连遇到 403/451 且本机配有代理，给代理一次机会
-        const canTryProxyAfter403 = (st === 403 || st === 451) && !step.proxy && plan.slice(i + 1).some(p => Boolean(p.proxy))
+        let latestProxy = currentProxy
+        if (state.finalUrl !== currentUrl.toString()) {
+          try { latestProxy = await getProxyFor(new URL(state.finalUrl)) } catch { /* ignore */ }
+        }
+        const hasLaterProxy = Boolean(latestProxy) && (
+          plan.slice(i + 1).some(p => p.preferProxy) || (!initialProxy && i < 3)
+        )
+        const canTryProxyAfter403 = (st === 403 || st === 451) && !state.usedProxy && hasLaterProxy
         if (!canTryProxyAfter403) break
       }
       if (attemptErr.stage === 'invalid') break
@@ -1034,7 +1336,9 @@ export async function downloadResultImageBuffer(
   const recoverable = !expiredHttp && lastErr?.stage !== 'invalid'
 
   let reason: string
-  if (st) {
+  if (lastErr?.stage === 'invalid' && lastErr.message) {
+    reason = host && !lastErr.message.includes(host) ? `${lastErr.message} · ${host}` : lastErr.message
+  } else if (st) {
     reason = st === 403 || st === 410 || st === 404
       ? `链接已失效或拒绝访问 HTTP ${st} · ${host}`
       : `图床返回 HTTP ${st} · ${host}`

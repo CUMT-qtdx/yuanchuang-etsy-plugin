@@ -4,6 +4,7 @@ import path from 'node:path'
 import type { ImageAttachmentRef, ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import { imageDataRoot } from '../image-storage-path.ts'
 import { PlanOutputError, stripReasoning, type ChatOptions, type PromptModelConfig } from '../prompt-enhancer.ts'
+import { classifyUpstreamError, formatAnalysisOverloadedError, formatAnalysisQuotaError, isAlreadyFriendlyUpstreamError } from '../quota-error.ts'
 import type { EtsyModelSettings, StudioModelChoices } from './types.ts'
 
 export const HOST_MODEL_URL = 'dsh-host://selected-model'
@@ -78,10 +79,29 @@ export class EtsyHostModel {
       return { available: true, provider: config.hostProvider, model: config.hostModel, inputModalities: metadata.inputModalities ?? [], vision: metadata.inputModalities?.includes('image') === true }
     } catch (error) { return { available: false, provider: config.hostProvider, model: config.hostModel, message: error instanceof Error ? error.message : '无法查询模型能力' } }
   }
+  private normalizeHostError(error: unknown, model: string, aborted: boolean): unknown {
+    if (aborted || error instanceof PlanOutputError) return error
+    const message = error instanceof Error ? error.message : String(error)
+    if (isAlreadyFriendlyUpstreamError(message)) return error
+    const rec = error !== null && typeof error === 'object' ? error as { status?: unknown; code?: unknown; type?: unknown } : undefined
+    const status = typeof rec?.status === 'number' ? rec.status : undefined
+    const code = typeof rec?.code === 'string' || typeof rec?.code === 'number' ? rec.code : undefined
+    const type = typeof rec?.type === 'string' ? rec.type : undefined
+    const kind = classifyUpstreamError({ status, code, type, message })
+    if (kind === 'quota') return new Error(formatAnalysisQuotaError({ model, status, detail: message }))
+    if (kind === 'overloaded') return new Error(formatAnalysisOverloadedError({ model, status, detail: message }))
+    return error
+  }
   async complete(config: PromptModelConfig, options: ChatOptions): Promise<string> {
     const selected = config as HostPromptConfig, services = this.services
     if (!services || !selected.hostProvider || !selected.hostModel) throw new Error('DSH 默认模型尚未就绪，请检查原有模型设置')
-    const metadata = await services.llm.resolveModelInfo(selected.hostProvider, selected.hostModel, options.signal)
+    const modelLabel = config.model?.trim() || `${selected.hostProvider}/${selected.hostModel}`
+    let metadata: Metadata
+    try {
+      metadata = await services.llm.resolveModelInfo(selected.hostProvider, selected.hostModel, options.signal)
+    } catch (error) {
+      throw this.normalizeHostError(error, modelLabel, options.signal?.aborted === true)
+    }
     const parts = typeof options.content === 'string' ? [{ type: 'text' as const, text: options.content }] : options.content
     if (parts.some(part => part.type === 'image_url') && metadata.inputModalities?.includes('image') !== true) {
       throw new Error(`DSH 模型 ${config.model} 未声明图片输入能力，不能用文字占位替代视觉检测；请单独选择视觉模型`)
@@ -113,7 +133,15 @@ export class EtsyHostModel {
         if (chunk.type === 'finish') {
           terminal = true
           if (options.requireCompletePlan && /^(length|max[-_]?tokens|limit)$/i.test(chunk.reason?.kind ?? '')) throw new PlanOutputError('分析模型输出达到长度上限，方案被截断')
-          if (chunk.reason?.kind !== 'stop') throw new Error(`${chunk.reason?.failure?.code ?? chunk.reason?.kind ?? 'UNKNOWN'}: ${chunk.reason?.failure?.message ?? '模型未正常完成输出'}`)
+          if (chunk.reason?.kind !== 'stop') {
+            const failureCode = chunk.reason?.failure?.code ?? chunk.reason?.kind ?? 'UNKNOWN'
+            const failureMessage = chunk.reason?.failure?.message ?? '模型未正常完成输出'
+            const rawDetail = `${failureCode}: ${failureMessage}`
+            const kind = classifyUpstreamError({ code: failureCode, message: failureMessage })
+            if (kind === 'quota') throw new Error(formatAnalysisQuotaError({ model: modelLabel, detail: rawDetail }))
+            if (kind === 'overloaded') throw new Error(formatAnalysisOverloadedError({ model: modelLabel, detail: rawDetail }))
+            throw new Error(rawDetail)
+          }
         }
       }
       answer = stripReasoning(answer)
@@ -127,7 +155,7 @@ export class EtsyHostModel {
       // 不记录提供方原始错误体，避免其中混入敏感诊断信息。
       record.failure = '模型调用失败，请结合商品阶段错误核查'
       await writeFile(file, JSON.stringify(record, null, 2), { mode: 0o600 })
-      throw error
+      throw this.normalizeHostError(error, modelLabel, options.signal?.aborted === true)
     }
   }
 }

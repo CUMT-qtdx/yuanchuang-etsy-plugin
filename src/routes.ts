@@ -35,6 +35,7 @@ import { IMAGE_PRESETS } from './presets.ts'
 import { clearDiagnostics, listDiagnostics } from './diagnostics-store.ts'
 import { AppUpdateService } from './in-app-update.ts'
 import { productStages } from './etsy/selected-copy.ts'
+import { isValidSkillName } from './skill-store.ts'
 import { AGENT_IMAGE_API, CANVAS_API, CANVAS_SKILL_API, CLIENT_BOOT_API, CONVERSATION_IMAGE_API, DATA_FOLDER_API, DEFAULT_TEMPLATE_SOURCE_ID, DIAGNOSTICS_API, GALLERY_API, GENERATE_API, HISTORY_API, IMAGEGEN_SETTINGS_NAMESPACE, IMAGE_MODEL_API, PRESETS_API, PROMPT_ENHANCE_API, REVERSE_PROMPT_API, SETTINGS_API, STORAGE_API, SUBSCRIPTION_API, SUBSCRIPTION_PROVIDERS, TASK_API, TEMPLATE_FAVORITES_API, TEMPLATES_API, UPDATE_API, USAGE_API, isChannelProtocolPreference, isTemplateSourceId, type PptRunRequest, type PptRuntimeStatus, type ReversePromptRequest, type ReversePromptResult, type CanvasAssetRef, type CanvasDocument, type CanvasSkillCatalog, type CanvasSkillConfigApplyRequest, type CanvasSkillConfigApplyResult, type CanvasSkillConfigSaveRequest, type CanvasSkillConfigSaveResult, type CanvasSkillInstallRequest, type CanvasSkillInstallResult, type CanvasSkillLibrary, type CanvasSkillRemoveResult, type CanvasSkillRunRequest, type CanvasSkillTask, type GeneratedImage, type GenerateRequest, type HistoryEntry, type HistoryEntryInput, type ModelMapping, type PresetProviderView, type TemplateFavorite, type TemplateListResult, type TemplateRefreshResult, type TemplateSample } from './protocol.ts'
 
 /** Cap on JSON request bodies (settings ops and generate payloads are small). */
@@ -213,24 +214,59 @@ export interface CanvasBackend {
   materialize?: (ref: CanvasAssetRef, targetPath: string) => Promise<void>
 }
 
-/** Loopback literal check plus browser same-origin markers (mirrors dsh-ssh). */
-function isLoopbackRequest(request: IncomingMessage): boolean {
-  const address = request.socket.remoteAddress
-  if (address !== '127.0.0.1' && address !== '::1' && address !== '::ffff:127.0.0.1') return false
-  const host = request.headers.host
-  if (typeof host !== 'string') return false
-  let hostUrl: URL
+/** 严格同源校验（仅限 http/https，协议、主机名与端口完全一致）。 */
+function isSameHttpOrigin(candidateUrl: string, storedUrl: string): boolean {
   try {
-    hostUrl = new URL(`http://${host}`)
+    const candidate = new URL(candidateUrl)
+    const stored = new URL(storedUrl)
+    return (candidate.protocol === 'http:' || candidate.protocol === 'https:')
+      && candidate.protocol === stored.protocol
+      && candidate.origin === stored.origin
   } catch {
     return false
   }
+}
+
+/** 计算 http/https URL 的有效端口号（含默认端口 80/443）。 */
+function effectivePortOf(url: URL): string {
+  if (url.port !== '') return url.port
+  return url.protocol === 'https:' ? '443' : '80'
+}
+
+/** Loopback literal check plus browser same-origin markers (mirrors dsh-ssh). */
+export function isLoopbackRequest(request: IncomingMessage): boolean {
+  const address = request.socket.remoteAddress
+  if (address !== '127.0.0.1' && address !== '::1' && address !== '::ffff:127.0.0.1') return false
+  const host = request.headers.host
+  if (typeof host !== 'string' || host.trim() === '' || /[\s/?#@\\]/.test(host)) return false
+  let hostUrl: URL
+  try {
+    hostUrl = new URL(`http://${host.trim()}`)
+  } catch {
+    return false
+  }
+  if (hostUrl.username !== '' || hostUrl.password !== '' || hostUrl.pathname !== '/') return false
   if (hostUrl.hostname !== '127.0.0.1' && hostUrl.hostname !== 'localhost' && hostUrl.hostname !== '[::1]') return false
-  if (request.headers['sec-fetch-site'] === 'cross-site') return false
+
+  // 带 sec-fetch-site 时仅放行 same-origin 与 none，明确拦截 same-site（本机跨端口）与 cross-site
+  const rawFetchSite = request.headers['sec-fetch-site']
+  if (rawFetchSite !== undefined) {
+    if (Array.isArray(rawFetchSite) && rawFetchSite.length !== 1) return false
+    const fetchSite = (Array.isArray(rawFetchSite) ? rawFetchSite[0] ?? '' : rawFetchSite).trim().toLowerCase()
+    if (fetchSite !== 'same-origin' && fetchSite !== 'none') return false
+  }
+
   const origin = request.headers.origin
   if (origin === undefined) return true
+  if (Array.isArray(origin)) return false
+  const originText = origin.trim()
+  if (originText === '' || originText.toLowerCase() === 'null') return false
   try {
-    return new URL(origin).host === hostUrl.host
+    const originUrl = new URL(originText)
+    if (originUrl.protocol !== 'http:' && originUrl.protocol !== 'https:') return false
+    if (originUrl.username !== '' || originUrl.password !== '' || originUrl.pathname !== '/' || originUrl.search !== '' || originUrl.hash !== '') return false
+    return originUrl.hostname.toLowerCase() === hostUrl.hostname.toLowerCase()
+      && effectivePortOf(originUrl) === effectivePortOf(hostUrl)
   } catch {
     return false
   }
@@ -698,9 +734,14 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
         const protocol = isChannelProtocolPreference(body?.protocol)
           ? body.protocol
           : stored?.protocol
+        const requestedApiUrl = typeof body?.apiUrl === 'string' ? body.apiUrl.trim() : ''
+        const requestedApiKey = typeof body?.apiKey === 'string' ? body.apiKey.trim() : ''
+        const storedApiUrl = stored?.apiUrl?.trim() ?? ''
+        // 仅当 body.apiUrl 为空或与已存渠道严格同源时，才允许回退复用 stored.apiKey，防止向异源地址泄漏密钥
+        const canReuseStoredKey = requestedApiUrl === '' || (storedApiUrl !== '' && isSameHttpOrigin(requestedApiUrl, storedApiUrl))
         const upstream: UpstreamConfig = {
-          apiUrl: typeof body?.apiUrl === 'string' && body.apiUrl.trim() !== '' ? body.apiUrl.trim() : (stored?.apiUrl ?? ''),
-          apiKey: typeof body?.apiKey === 'string' && body.apiKey.trim() !== '' ? body.apiKey.trim() : (stored?.apiKey ?? ''),
+          apiUrl: requestedApiUrl !== '' ? requestedApiUrl : storedApiUrl,
+          apiKey: requestedApiKey !== '' ? requestedApiKey : (canReuseStoredKey ? (stored?.apiKey ?? '') : ''),
           apiUrlFull: typeof body?.apiUrlFull === 'boolean' ? body.apiUrlFull : stored?.apiUrlFull === true,
           ...protocol === undefined ? {} : { protocol },
         }
@@ -1791,8 +1832,8 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
           return
         }
         const name = typeof body?.name === 'string' ? body.name.trim() : ''
-        if (name === '') {
-          writeJson(res, 200, { ok: false, code: 'bad-request', message: '缺少技能名。' })
+        if (name === '' || !isValidSkillName(name)) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: name === '' ? '缺少技能名。' : '技能名不合法。' })
           return
         }
         try { writeJson(res, 200, await deps.skillLibrary.remove(name, parseSkillLanguage(body))) }
@@ -1811,8 +1852,8 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
           return
         }
         const name = typeof body?.name === 'string' ? body.name.trim() : ''
-        if (name === '') {
-          writeJson(res, 200, { ok: false, code: 'bad-request', message: '缺少技能名。' })
+        if (name === '' || !isValidSkillName(name)) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: name === '' ? '缺少技能名。' : '技能名不合法。' })
           return
         }
         const values = (Array.isArray(body?.values) ? body.values : [])
@@ -1843,8 +1884,8 @@ export function makeRoutes(deps: ImageGenRoutesDeps): WebRoute[] {
           return
         }
         const name = typeof body?.name === 'string' ? body.name.trim() : ''
-        if (name === '') {
-          writeJson(res, 200, { ok: false, code: 'bad-request', message: '缺少技能名。' })
+        if (name === '' || !isValidSkillName(name)) {
+          writeJson(res, 200, { ok: false, code: 'bad-request', message: name === '' ? '缺少技能名。' : '技能名不合法。' })
           return
         }
         try {

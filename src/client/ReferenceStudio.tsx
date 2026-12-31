@@ -127,7 +127,8 @@ const roomToProgressTheme = (room: Workroom): ProgressThemeId =>
         : room === 'charm' ? 'charm'
           : 'leather'
 
-export function ReferenceStudio(props: { request: () => GenerateRequest; channels?: readonly ChannelConfig[]; onAdvanced: () => void; historyHost?: HTMLElement | null; onModelsSaved?: (image: ModelPickerValue) => Promise<void> }): React.JSX.Element {
+export function ReferenceStudio(props: { request: () => GenerateRequest; channels?: readonly ChannelConfig[]; onAdvanced: () => void; historyHost?: HTMLElement | null; onModelsSaved?: (image: ModelPickerValue) => Promise<void>; panelActive?: boolean }): React.JSX.Element {
+  const panelActive = props.panelActive ?? true
   const [facts, setFacts] = useState<ProductFacts>(() => { try { return { ...blank, ...JSON.parse(localStorage.getItem('etsy-reference-facts') || '{}') } } catch { return blank } })
   const [referenceDraft, setReferenceDraft] = useState<ReferenceDraft[]>(), [notes, setNotes] = useState('')
   const [referenceSession, setReferenceSession] = useState(0)
@@ -205,18 +206,21 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const handleReorder = (nextOrder: WorkroomId[]): void => {
     setRoomOrder(writeRoomOrder(nextOrder))
   }
-  const hoop = useCreativeStudio('hoop', room === 'hoop', roomReqFor('hoop'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, hoop: createdId })))
-  const reorder = useCreativeStudio('reorder', room === 'reorder', roomReqFor('reorder'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, reorder: createdId })))
-  const charm = useCreativeStudio('charm', room === 'charm', roomReqFor('charm'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, charm: createdId })))
-  const leather = useCreativeStudio('leather', room === 'leather', roomReqFor('leather'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, leather: createdId })))
+  const hoop = useCreativeStudio('hoop', panelActive && room === 'hoop', roomReqFor('hoop'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, hoop: createdId })))
+  const reorder = useCreativeStudio('reorder', panelActive && room === 'reorder', roomReqFor('reorder'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, reorder: createdId })))
+  const charm = useCreativeStudio('charm', panelActive && room === 'charm', roomReqFor('charm'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, charm: createdId })))
+  const leather = useCreativeStudio('leather', panelActive && room === 'leather', roomReqFor('leather'), modelSaving, resolutionIssue, createdId => setSelectedAux(prev => ({ ...prev, leather: createdId })))
   const studio = room === 'hoop' ? hoop : room === 'charm' ? charm : room === 'leather' ? leather : reorder
   const roomLabel = STUDIO_MODULES.find(m => m.id === room)?.label ?? '当前'
+  // 单工作台切换生图模型：仅写本工作台的独立偏好，绝不篡改全局宿主默认模型。
   const saveRoomModel = async (choice: ModelPickerValue): Promise<void> => {
-    const nextPrefs: RoomModelPrefs = { ...roomModels, [room]: choice }
-    setRoomModels(nextPrefs)
-    writeRoomModelPrefs(nextPrefs)
-    await props.onModelsSaved?.(choice)
+    setRoomModels(prev => {
+      const nextPrefs: RoomModelPrefs = { ...prev, [room]: choice }
+      writeRoomModelPrefs(nextPrefs)
+      return nextPrefs
+    })
   }
+  // 「设为全部工作台通用」：由 StudioModelPanel 先持久化后端全局默认模型，再清空各工作台独立覆写并同步宿主。
   const applyModelAllRooms = async (choice: ModelPickerValue): Promise<void> => {
     setRoomModels({})
     writeRoomModelPrefs({})
@@ -240,8 +244,18 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   )
   const currentId = useRef(''), lock = useRef(false), requestKey = useRef(''), restoreRecent = useRef(true)
   const deletedProjects = useRef(new Set<string>()), namesSynced = useRef(false)
-  const feltActive = useRef(true)
-  feltActive.current = room === 'felt' || products.some(item => productStages(item).some(stage => ['queued', 'running'].includes(stage.status)))
+  const firstRefreshRef = useRef(true)
+  const feltRefreshingRef = useRef(false)
+  const feltDisposedRef = useRef(false)
+  const feltHasPending = products.some(item => productStages(item).some(stage => ['queued', 'running'].includes(stage.status)))
+  const only1KRef = useRef(only1K)
+  only1KRef.current = only1K
+  useEffect(() => {
+    if (!panelActive) {
+      setImagePreview(undefined)
+      setFeltDrag(false)
+    }
+  }, [panelActive])
   const storedProduct = products.find(product => product.id === id)
   const accept = (value: EtsyProduct): void => { const merged = withLocalName(value); setProducts(previous => [merged, ...previous.filter(product => product.id !== merged.id)]) }
   const editor = useCopyEditor(storedProduct, accept)
@@ -264,16 +278,27 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
   const minimumCalls = 1 + effectiveFeltCount * (1 + (autoCheck ? 1 : 0) + (copyTiming === 'all' ? 1 : 0))
   useEffect(() => { try { localStorage.setItem('etsy-reference-facts', JSON.stringify(facts)) } catch { /* 模板保存失败不影响宿主结果。 */ } }, [facts])
   useEffect(() => {
-    let disposed = false, refreshing = false, firstRefresh = true
+    feltDisposedRef.current = false
     try {
       const stored = localStorage.getItem('etsy-reference-current')
       restoreRecent.current = stored === null
       currentId.current = stored && stored !== newProjectKey ? stored : ''; setId(currentId.current)
       if (stored === newProjectKey) setFacts({ ...blank })
     } catch { /* 使用宿主项目列表恢复。 */ }
+    return () => { feltDisposedRef.current = true }
+  }, [])
+  useEffect(() => {
+    const shouldSync = panelActive && (room === 'felt' || feltHasPending)
+    if (!shouldSync) return
+    let stopped = false
+    let timer: ReturnType<typeof setTimeout> | undefined
     const refresh = async (): Promise<void> => {
-      if (refreshing || (!firstRefresh && !feltActive.current)) return
-      refreshing = true
+      if (stopped || feltDisposedRef.current) return
+      if (feltRefreshingRef.current) {
+        if (feltHasPending) timer = setTimeout(() => { void refresh() }, 1000)
+        return
+      }
+      feltRefreshingRef.current = true
       try {
         const localNames = readLocalNames()
         const [rawList, rawGroups] = await Promise.all([
@@ -281,7 +306,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
           etsyCall<CreationGroup[]>('groups').catch(() => undefined),
         ])
         const list = rawList.filter(product => !deletedProjects.current.has(product.id)).map(product => withLocalName(product, localNames))
-        if (disposed) return
+        if (stopped || feltDisposedRef.current) return
         setProducts(list)
         if (Array.isArray(rawGroups)) setGroups(rawGroups)
         // 宿主重启后第一次刷新时，把因旧路由缺失而暂存在本机的名称写回创作档案。
@@ -301,14 +326,27 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
           if (recent) { currentId.current = recent.id; setId(recent.id); setFacts(structuredClone(recent.facts)); setCreativity(creativityMode(recent.creativity)) }
         }
         const active = list.find(product => product.id === currentId.current)
-        if (firstRefresh && active) { setFacts(structuredClone(active.facts)); setCreativity(creativityMode(active.creativity)); setTask(active.creationTask ?? 'redesign'); setCount(Math.min(4, Math.max(1, active.referencePlan?.plans.length ?? 4))); setCopyTiming(active.copyTiming ?? 'all'); setResolution(only1K ? '1k' : referenceResolution(active.images.find(image => image.id === active.selectedImageId)?.renderSettings?.quality ?? active.request.quality)); setPhotography(normalizePhotography(active.photography, defaultPhotography(active.creationTask, true))); photoTouched.current = !!active.photography }
-        firstRefresh = false
-      } catch (caught) { if (!disposed) setError(caught instanceof Error ? caught.message : '项目读取失败') }
-      finally { refreshing = false }
+        if (firstRefreshRef.current && active) { setFacts(structuredClone(active.facts)); setCreativity(creativityMode(active.creativity)); setTask(active.creationTask ?? 'redesign'); setCount(Math.min(4, Math.max(1, active.referencePlan?.plans.length ?? 4))); setCopyTiming(active.copyTiming ?? 'all'); setResolution(only1KRef.current ? '1k' : referenceResolution(active.images.find(image => image.id === active.selectedImageId)?.renderSettings?.quality ?? active.request.quality)); setPhotography(normalizePhotography(active.photography, defaultPhotography(active.creationTask, true))); photoTouched.current = !!active.photography }
+        firstRefreshRef.current = false
+        const listHasPending = list.some(item => productStages(item).some(stage => ['queued', 'running'].includes(stage.status)))
+        if (listHasPending && !stopped && !feltDisposedRef.current) {
+          timer = setTimeout(() => { void refresh() }, 1000)
+        }
+      } catch (caught) {
+        if (!stopped && !feltDisposedRef.current) {
+          setError(caught instanceof Error ? caught.message : '项目读取失败')
+          if (feltHasPending) timer = setTimeout(() => { void refresh() }, 3000)
+        }
+      } finally {
+        feltRefreshingRef.current = false
+      }
     }
-    void refresh(); const timer = window.setInterval(() => { void refresh() }, 1000)
-    return () => { disposed = true; clearInterval(timer) }
-  }, [])
+    void refresh()
+    return () => {
+      stopped = true
+      if (timer !== undefined) clearTimeout(timer)
+    }
+  }, [panelActive, room, feltHasPending])
   const selectProject = (next: string): void => {
     if (dirty.current) { setError('文案还有未保存修改，请先保存'); return }
     restoreRecent.current = false
@@ -605,11 +643,13 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
 
   return <EasterEggProvider generatingCount={totalRunningCount}>
   <EasterEggTaskObserver completedCount={totalCompletedCount} failedCount={totalFailedCount} />
-  <BearCharacter />
-  <GravityEffect />
-  <EasterEggDebugPanel activeTheme={roomToProgressTheme(room)} />
+  {panelActive ? <>
+    <BearCharacter />
+    <GravityEffect />
+    <EasterEggDebugPanel activeTheme={roomToProgressTheme(room)} />
+  </> : null}
   <div className={shell.shell} data-reference-studio="" data-studio-room={room} data-current-project={id || 'new'}>
-    {imagePreview ? <CreationImageViewer images={imagePreview.images} index={imagePreview.index} onIndex={index => setImagePreview(current => current ? { ...current, index } : undefined)} onClose={() => setImagePreview(undefined)} /> : null}
+    {panelActive && imagePreview ? <CreationImageViewer images={imagePreview.images} index={imagePreview.index} onIndex={index => setImagePreview(current => current ? { ...current, index } : undefined)} onClose={() => setImagePreview(undefined)} /> : null}
     <StudioNavigation
       selected={room}
       order={roomOrder}
@@ -733,7 +773,7 @@ export function ReferenceStudio(props: { request: () => GenerateRequest; channel
           </section>
         ) : null}
         <DesignReferences
-          active={room === 'felt' && !imagePreview}
+          active={panelActive && room === 'felt' && !imagePreview}
           key={`${id}:${referenceSession}`}
           value={references}
           onChange={value => { setReferenceDraft(value); requestKey.current = '' }}

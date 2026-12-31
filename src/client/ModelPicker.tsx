@@ -70,7 +70,14 @@ export function ModelPicker(props: {
       if (target instanceof Element && (triggerRef.current?.contains(target) === true || menuRef.current?.contains(target) === true || flyoutRef.current?.contains(target) === true)) return
       setOpen(false)
     }
-    const closeOnViewportChange = (): void => { setOpen(false) }
+    const closeOnViewportChange = (event: Event): void => {
+      if (
+        event.type === 'scroll'
+        && event.target instanceof Node
+        && (menuRef.current?.contains(event.target) === true || flyoutRef.current?.contains(event.target) === true)
+      ) return
+      setOpen(false)
+    }
     window.addEventListener('pointerdown', close, true)
     window.addEventListener('resize', closeOnViewportChange)
     window.addEventListener('scroll', closeOnViewportChange, true)

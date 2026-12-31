@@ -95,20 +95,76 @@ export function StudioModelPanel(props: {
     }
   }, [])
 
-  const save = async (nextImage: ModelPickerValue, nextAnalysis: string): Promise<void> => {
-    if (serial.current || !view) return
+  const parseAnalysisSelection = (nextAnalysis: string): { provider: string; model: string } =>
+    nextAnalysis === 'legacy'
+      ? { provider: '', model: '' }
+      : nextAnalysis === 'default'
+        ? { provider: '@default', model: '' }
+        : (() => { const [provider, model] = JSON.parse(nextAnalysis) as string[]; return { provider, model } })()
+
+  const persistGlobal = async (
+    nextImage: ModelPickerValue,
+    nextAnalysis: string,
+    afterSave?: () => Promise<void>,
+  ): Promise<boolean> => {
+    if (serial.current || !view) return false
     serial.current = true; setSaving(true); props.onSaving(true); setError('')
     try {
-      const selected = nextAnalysis === 'legacy'
-        ? { provider: '', model: '' }
-        : nextAnalysis === 'default'
-          ? { provider: '@default', model: '' }
-          : (() => { const [provider, model] = JSON.parse(nextAnalysis) as string[]; return { provider, model } })()
+      const selected = parseAnalysisSelection(nextAnalysis)
       const next = await etsyCall<StudioModelChoices>('save-model-choices', { revision: view.revision, image: nextImage, analysis: selected })
-      await props.onSaved?.(nextImage)
-      if (alive.current) { setView(next); setImage(nextImage); setAnalysis(analysisKey(next.analysis)) }
-    } catch (caught) { if (alive.current) setError(caught instanceof Error ? caught.message : '模型选择保存失败') }
-    finally { serial.current = false; if (alive.current) setSaving(false); props.onSaving(false) }
+      await afterSave?.()
+      if (alive.current) {
+        setView(next)
+        setAnalysis(analysisKey(next.analysis))
+      }
+      return true
+    } catch (caught) {
+      if (alive.current) setError(caught instanceof Error ? caught.message : '模型选择保存失败')
+      return false
+    } finally {
+      serial.current = false
+      if (alive.current) setSaving(false)
+      props.onSaving(false)
+    }
+  }
+
+  // 单工作台切换生图模型：只保存当前工作台的独立模型记忆，不篡改后端全局默认生图模型。
+  const changeRoomImage = async (choice: ModelPickerValue): Promise<void> => {
+    if (serial.current) return
+    if (props.roomLabel) {
+      serial.current = true; setSaving(true); props.onSaving(true); setError('')
+      try {
+        await props.onSaved?.(choice)
+        if (alive.current) setImage(choice)
+      } catch (caught) {
+        if (alive.current) setError(caught instanceof Error ? caught.message : '模型选择保存失败')
+      } finally {
+        serial.current = false
+        if (alive.current) setSaving(false)
+        props.onSaving(false)
+      }
+      return
+    }
+    const ok = await persistGlobal(choice, analysis, async () => { await props.onSaved?.(choice) })
+    if (ok && alive.current) setImage(choice)
+  }
+
+  // 切换分析模型：写回后端时保持后端原有全局默认生图模型不变（不把当前工作台的独立模型写回全局）。
+  const changeAnalysis = async (nextAnalysis: string): Promise<void> => {
+    if (!view) return
+    const globalImage = view.image.model ? view.image : image
+    await persistGlobal(globalImage, nextAnalysis)
+  }
+
+  // 明确点击「设为全部工作台通用」：持久化新的全局默认生图模型，清空所有工作台覆写并通知宿主同步。
+  const applyAllRooms = async (choice: ModelPickerValue): Promise<void> => {
+    if (!props.onApplyAllRooms) return
+    if (!view) {
+      await props.onApplyAllRooms(choice)
+      return
+    }
+    const ok = await persistGlobal(choice, analysis, async () => { await props.onApplyAllRooms?.(choice) })
+    if (ok && alive.current) setImage(choice)
   }
 
   const providerIds = [...new Set(view?.analysisModels.map(model => model.provider) ?? [])]
@@ -158,7 +214,7 @@ export function StudioModelPanel(props: {
             emptyLabel="请先添加图片渠道"
             ariaLabel="生图／修图模型"
             disabled={saving || !view?.writable}
-            onChange={choice => { void save(choice, analysis) }}
+            onChange={choice => { void changeRoomImage(choice) }}
           />
           <small>
             {props.roomLabel
@@ -169,8 +225,8 @@ export function StudioModelPanel(props: {
             <button
               type="button"
               style={{ alignSelf: 'flex-start', padding: '3px 9px', fontSize: 11.5 }}
-              disabled={saving}
-              onClick={() => { void props.onApplyAllRooms?.(image) }}
+              disabled={saving || !view?.writable}
+              onClick={() => { void applyAllRooms(image) }}
             >
               设为全部工作台通用
             </button>
@@ -181,7 +237,7 @@ export function StudioModelPanel(props: {
             aria-label="规划／检查／文案模型"
             value={analysis}
             disabled={saving || !view?.writable}
-            onChange={event => { void save(image, event.target.value) }}
+            onChange={event => { void changeAnalysis(event.target.value) }}
           >
             <option value="legacy">沿用原配置{view?.analysisLabel ? ` · ${view.analysisLabel}` : ''}</option>
             <option value="default">跟随 DSH 默认模型{view?.defaultAnalysisLabel ? ` · ${view.defaultAnalysisLabel}` : ''}</option>

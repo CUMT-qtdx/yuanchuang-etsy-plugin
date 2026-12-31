@@ -41,6 +41,19 @@ export const DIAGNOSTIC_MAX = 200
 /** Cap on any recorded excerpt, in characters. */
 export const DIAGNOSTIC_EXCERPT_MAX = 2000
 
+/** 强制去除诊断记录 URL 中的查询参数、哈希与 userinfo，仅保留 origin + pathname。 */
+export function sanitizeDiagnosticUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    return `${parsed.origin}${parsed.pathname}`
+  } catch {
+    const stripped = trimmed.split(/[?#]/, 1)[0] ?? trimmed
+    return redactDiagnosticText(stripped)
+  }
+}
+
 /**
  * Mask anything that looks like a credential. The store is meant to be copied
  * into a public issue thread, so this runs on every string it keeps: Bearer
@@ -51,10 +64,18 @@ export function redactDiagnosticText(value: string, limit = DIAGNOSTIC_EXCERPT_M
   let text = value
   // Authorization headers of every common shape.
   text = text.replace(/\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}/gi, '$1 <redacted>')
+  // Google API Key、GitHub Token 及常见 sk-/rk-/pk-/api-/key-/token-/secret- 前缀密钥。
+  text = text.replace(/\b(?:AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[0-9A-Za-z]{20,}|github_pat_[0-9A-Za-z_]{20,})/g, '<redacted-key>')
   text = text.replace(/\b(sk|rk|pk|api|key|token|secret)[-_][A-Za-z0-9._-]{8,}/gi, '<redacted-key>')
-  // Query-string and JSON secrets.
-  text = text.replace(/([?&](?:api[_-]?key|key|token|access_token|apikey)=)[^&\s"']+/gi, '$1<redacted>')
-  text = text.replace(/("(?:api[_-]?key|key|token|secret|authorization)"\s*:\s*")[^"]*(")/gi, '$1<redacted>$2')
+  // Query-string secrets（覆盖 AWS S3 / GCS / Aliyun OSS / Tencent COS / Azure SAS / CloudFront 等签名查询参数，兼容 &、&amp;、\u0026）。
+  text = text.replace(
+    /((?:[?&]|\\u0026|&amp;)(?:x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|x-goog-api-key|googleaccessid|awsaccesskeyid|ossaccesskeyid|x-oss-signature|x-oss-credential|x-oss-security-token|security-token|q-signature|q-ak|q-sign-time|q-key-time|x-cos-security-token|key-pair-id|signature|sig|auth_key|api[_-]?key|apikey|key|token|access_token|secret|authorization)=)[^&\s"'<>)\]}\\`]+/gi,
+    '$1<redacted>',
+  )
+  // JSON / JS 对象与 HTTP 头中的密钥字段（含 x-goog-api-key、x-api-key、apiKey 等）。
+  text = text.replace(/("(?:x-goog-api-key|x-api-key|api[_-]?key|apikey|key|token|secret|authorization)"\s*:\s*")[^"]*(")/gi, '$1<redacted>$2')
+  text = text.replace(/('(?:x-goog-api-key|x-api-key|api[_-]?key|apikey|key|token|secret|authorization)'\s*:\s*')[^']*(')/gi, '$1<redacted>$2')
+  text = text.replace(/(?<!["'])\b(x-goog-api-key|x-api-key)(\s*[:=]\s*)[^\s"',;}\]]+/gi, '$1$2<redacted>')
   // Inline image data would dominate any excerpt; keep only its shape.
   text = text.replace(/data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=]+/gi, (match) => {
     const header = match.slice(0, match.indexOf(','))
@@ -124,6 +145,7 @@ class DiagnosticStore {
         if (typeof row.id !== 'string' || typeof row.message !== 'string' || typeof row.url !== 'string') continue
         loaded.push({
           ...(row as unknown as DiagnosticEntry),
+          url: sanitizeDiagnosticUrl(String(row.url)),
           message: redactDiagnosticText(String(row.message)),
           ...typeof row.bodyExcerpt === 'string' ? { bodyExcerpt: redactDiagnosticText(row.bodyExcerpt) } : {},
           ...typeof row.requestExcerpt === 'string' ? { requestExcerpt: redactDiagnosticText(row.requestExcerpt) } : {},
@@ -176,6 +198,7 @@ class DiagnosticStore {
     this.sequence += 1
     const entry: DiagnosticEntry = {
       ...input,
+      url: sanitizeDiagnosticUrl(input.url),
       id: `diag-${Date.now().toString(36)}-${this.sequence.toString(36)}`,
       at: Date.now(),
       durationMs: Math.max(0, Math.round(input.durationMs ?? 0)),
@@ -272,18 +295,15 @@ export function networkErrorFields(error: unknown): { errorCode?: string; detail
 }
 
 /**
- * Read a Response body as text without consuming the stream twice.
+ * 直接读取响应体原文，不再调用 `response.clone()` 避免大图 `b64_json` 内存翻倍，
+ * 也不吞掉 `TimeoutError` / `AbortError` 或流中断异常，让调用方准确区分超时与非 JSON 响应。
  *
  * Returns the RAW text: callers parse it, so it must never be redacted here.
  * Redaction is applied only when the text is stored (see `redactDiagnosticText`
  * and `DiagnosticStore.record`), which keeps generated image payloads intact.
  */
 export async function readResponseText(response: Response): Promise<string> {
-  try {
-    return await response.clone().text()
-  } catch {
-    return ''
-  }
+  return await response.text()
 }
 
 /**
@@ -291,9 +311,13 @@ export async function readResponseText(response: Response): Promise<string> {
  * record. Only for recording: never feed the result back into parsing.
  */
 export async function readResponseExcerpt(response: Response, limit = DIAGNOSTIC_EXCERPT_MAX): Promise<string | undefined> {
-  const text = await readResponseText(response)
-  if (text === '') return undefined
-  return redactDiagnosticText(text, limit)
+  try {
+    const text = await response.text()
+    if (text === '') return undefined
+    return redactDiagnosticText(text, limit)
+  } catch {
+    return undefined
+  }
 }
 
 export { excerptOf }

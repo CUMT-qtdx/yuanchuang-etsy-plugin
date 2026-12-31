@@ -10,7 +10,7 @@ import { cleanPhotoshop, cleanXmp } from './rights.ts'
 export type MetadataStatus = 'cleaned' | 'partial' | 'uncleaned' | 'unchanged'
 export interface MetadataReport { status: MetadataStatus; removedBlocks: number; protectedBlocks: number; reason: string; format: 'jpeg' | 'png' | 'webp' }
 export interface MetadataResult { data: Uint8Array; mime: string; report: MetadataReport }
-export interface Piece { start: number; original: Uint8Array; output: Uint8Array; issue?: string; kind: string }
+export interface Piece { start: number; original: Uint8Array; output: Uint8Array; data?: Uint8Array; issue?: string; kind: string }
 export const MAX_EXPORT_IMAGE_BYTES = 100 * 1024 * 1024
 export function imageKind(b: Uint8Array): 'jpeg' | 'png' | 'webp' | undefined {
   if (b[0] === 255 && b[1] === 216) return 'jpeg'
@@ -19,6 +19,7 @@ export function imageKind(b: Uint8Array): 'jpeg' | 'png' | 'webp' | undefined {
 }
 const empty = new Uint8Array()
 const xmpHead = encoder.encode('http://ns.adobe.com/xap/1.0/\0')
+const mpfHead = encoder.encode('MPF\0')
 const starts = (b: Uint8Array, prefix: Uint8Array): boolean => b.length >= prefix.length && same(b.subarray(0, prefix.length), prefix)
 async function inflate(data: Uint8Array): Promise<Uint8Array | undefined> {
   const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate')).getReader()
@@ -99,7 +100,12 @@ function parseJpeg(b: Uint8Array): Piece[] {
     check(b[offset++] === 255)
     while (b[offset] === 255) offset++
     const marker = b[offset++]
-    if (marker === 0xd9) { pieces.push({ start, original: b.subarray(start), output: b.subarray(start), kind: 'EOI' }); ended = true; break }
+    if (marker === 0xd9) {
+      pieces.push({ start, original: b.subarray(start, offset), output: b.subarray(start, offset), kind: 'EOI' })
+      if (offset < b.length) pieces.push({ start: offset, original: b.subarray(offset), output: empty, kind: 'trailing' })
+      ended = true
+      break
+    }
     check(marker !== undefined && marker !== 0 && marker !== 0xd8 && !(marker >= 0xd0 && marker <= 0xd7) && offset + 2 <= b.length)
     const length = view(b).getUint16(offset), dataStart = offset + 2, end = offset + length
     check(length >= 2 && end <= b.length)
@@ -116,7 +122,7 @@ function parseJpeg(b: Uint8Array): Piece[] {
       else if (marker >= 0xe1 && marker <= 0xef && ![0xe2, 0xee].includes(marker)) output = empty
     } catch { output = empty }
     // APP2 包括 ICC / MPF / HDR 增益图定位；整体保留，避免损伤多图和色彩解释。APP11（JUMBF）为 C2PA 凭证，随其他 APPn 一并移除。
-    pieces.push({ start, original, output, kind: `APP${marker - 0xe0}` })
+    pieces.push({ start, original, output, data, kind: `APP${marker - 0xe0}` })
     offset = end
     if (marker === 0xda) {
       hasScan = true; const scanStart = offset
@@ -169,8 +175,8 @@ export async function cleanImageMetadata(input: Uint8Array): Promise<MetadataRes
   const pieces = format === 'png' ? await parsePng(input) : format === 'jpeg' ? parseJpeg(input) : parseWebp(input)
   const issue = pieces.find(p => p.issue !== undefined)?.issue
   check(issue === undefined, issue || '元数据解析失败')
-  // MPF / HDR 图像使用绝对偏移，缩短头部会损坏后续图像定位，因此保持完整原文件。
-  if (format === 'jpeg' && pieces.some(p => p.kind === 'APP2' && ascii(p.original.subarray(4, 8)) === 'MPF\0')) {
+  // MPF / HDR 图像使用绝对偏移，缩短头部会损坏后续图像定位，因此保持完整原文件（直接基于已解析 payload data 检测，兼容合法多字节 0xFF 填充前缀）。
+  if (format === 'jpeg' && pieces.some(p => p.kind === 'APP2' && p.data !== undefined && starts(p.data, mpfHead))) {
     return { data: input.slice(), mime: 'image/jpeg', report: { format, status: 'uncleaned', removedBlocks: 0, protectedBlocks: 1, reason: '未清理：图片含多图／HDR 偏移索引，已保留原文件完整性' } }
   }
   if (format === 'webp') {

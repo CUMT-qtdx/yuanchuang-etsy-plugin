@@ -2,6 +2,7 @@
 
 import { isLikelyImageModelId } from './model-catalog.ts'
 import { isChatCompletionsUrl, resolveChannelProtocol, type ChannelProtocolPreference } from './protocol.ts'
+import { classifyUpstreamError, extractUpstreamErrorInfo, formatAnalysisOverloadedError, formatAnalysisQuotaError, formatImageOverloadedError, formatImageQuotaError, sanitizeErrorDetail } from './quota-error.ts'
 
 export interface PromptModelConfig {
   apiUrl: string
@@ -15,6 +16,32 @@ export interface ModelListConfig {
   apiKey: string
   apiUrlFull?: boolean
   protocol?: ChannelProtocolPreference
+  signal?: AbortSignal
+}
+
+/** Default timeout for `/models` discovery requests. */
+const MODEL_LIST_TIMEOUT_MS = 15_000
+
+/** Validate that a model-discovery URL uses only http: or https:. */
+function assertHttpUrl(raw: string): URL {
+  let parsed: URL
+  try {
+    parsed = new URL(raw)
+  } catch {
+    throw new Error('模型接口地址格式无效，仅支持 http:// 或 https://')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error(`模型接口仅支持 http/https 协议，已拒绝 ${parsed.protocol}`)
+  }
+  return parsed
+}
+
+/** Merge an optional caller signal with a default timeout signal. */
+function withModelListTimeout(signal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(MODEL_LIST_TIMEOUT_MS)
+  if (signal === undefined) return timeout
+  if (typeof AbortSignal.any === 'function') return AbortSignal.any([signal, timeout])
+  return signal
 }
 
 function endpoint(base: string, suffix: string): string {
@@ -28,13 +55,30 @@ function headers(apiKey: string): HeadersInit {
   }
 }
 
-async function responseJson(response: Response): Promise<Record<string, unknown>> {
-  const body: unknown = await response.json().catch(() => undefined)
-  if (!response.ok || body === undefined || body === null || typeof body !== 'object') {
-    const message = body !== null && typeof body === 'object' && typeof (body as { error?: { message?: unknown } }).error?.message === 'string'
-      ? (body as { error: { message: string } }).error.message
-      : `HTTP ${response.status}`
-    throw new Error(message)
+async function responseJson(response: Response, model?: string): Promise<Record<string, unknown>> {
+  const text = await response.text().catch(() => '')
+  let body: unknown
+  try {
+    body = text.trim() === '' ? undefined : JSON.parse(text) as unknown
+  } catch {
+    body = undefined
+  }
+  const hasInlineError = body !== null && typeof body === 'object'
+    && Boolean((body as Record<string, unknown>).error)
+    && !Array.isArray((body as Record<string, unknown>).choices)
+  if (!response.ok || body === undefined || body === null || typeof body !== 'object' || hasInlineError) {
+    const extracted = extractUpstreamErrorInfo(body)
+    const fallback = `HTTP ${response.status}`
+    const rawDetail = extracted.message || errorMessageOf(body, text.trim() || fallback)
+    const kind = classifyUpstreamError({ status: response.status, payload: body, message: rawDetail })
+    if (kind === 'quota') {
+      throw new Error(formatAnalysisQuotaError({ model, status: response.status, detail: rawDetail }))
+    }
+    if (kind === 'overloaded') {
+      throw new Error(formatAnalysisOverloadedError({ model, status: response.status, detail: rawDetail }))
+    }
+    const safeMessage = errorMessageOf(body, fallback)
+    throw new Error(sanitizeErrorDetail(safeMessage, 1200) || fallback)
   }
   return body as Record<string, unknown>
 }
@@ -45,6 +89,7 @@ type ModelRecord = Record<string, unknown> & { id: string }
 function modelListUrls(config: ModelListConfig): string[] {
   const base = config.apiUrl.trim().replace(/\/+$/, '')
   if (base === '') throw new Error('API URL is required')
+  assertHttpUrl(base)
   const urls: string[] = []
   if (resolveChannelProtocol(base, config.protocol) === 'gemini-native') {
     const url = new URL(base)
@@ -63,20 +108,16 @@ function modelListUrls(config: ModelListConfig): string[] {
     return urls
   }
   urls.push(endpoint(base, '/models'))
-  try {
-    const url = new URL(base)
-    const path = url.pathname.replace(/\/+$/, '')
-    // Some gateways serve their marketing site at /models and the API only
-    // under /v1. Try that conventional suffix when the configured base does
-    // not already end in a version segment.
-    if (!/\/v\d+(?:[a-z0-9._-]*)?$/i.test(path)) {
-      url.pathname = `${path === '' || path === '/' ? '' : path}/v1/models`
-      url.search = ''
-      url.hash = ''
-      urls.push(url.toString())
-    }
-  } catch {
-    // Non-URL bases fall back to the original string concatenation behavior.
+  const url = new URL(base)
+  const path = url.pathname.replace(/\/+$/, '')
+  // Some gateways serve their marketing site at /models and the API only
+  // under /v1. Try that conventional suffix when the configured base does
+  // not already end in a version segment.
+  if (!/\/v\d+(?:[a-z0-9._-]*)?$/i.test(path)) {
+    url.pathname = `${path === '' || path === '/' ? '' : path}/v1/models`
+    url.search = ''
+    url.hash = ''
+    urls.push(url.toString())
   }
   return [...new Set(urls)]
 }
@@ -118,8 +159,23 @@ interface ModelListAttempt {
   retryable: boolean
 }
 
-async function fetchModelRecords(url: string, apiKey: string): Promise<ModelListAttempt> {
-  const response = await fetch(url, { headers: headers(apiKey) })
+async function fetchModelRecords(
+  url: string,
+  apiKey: string,
+  signal?: AbortSignal,
+  channelKind: 'analysis' | 'image' = 'analysis',
+): Promise<ModelListAttempt> {
+  assertHttpUrl(url)
+  let response: Response
+  try {
+    response = await fetch(url, { headers: headers(apiKey), signal: withModelListTimeout(signal) })
+  } catch (error) {
+    if (signal?.aborted) throw error
+    if (error instanceof Error && error.name === 'TimeoutError') {
+      throw new Error('模型接口请求超时，请检查网络连接或 API 地址')
+    }
+    throw error
+  }
   const text = await response.text().catch(() => '')
   let body: unknown
   try {
@@ -129,16 +185,34 @@ async function fetchModelRecords(url: string, apiKey: string): Promise<ModelList
   }
   if (!response.ok) {
     const fallback = `HTTP ${response.status}`
+    const rawDetail = errorMessageOf(body, text.trim() || fallback)
+    const kind = classifyUpstreamError({ status: response.status, payload: body, message: rawDetail })
+    if (kind === 'quota') {
+      return {
+        error: new Error(channelKind === 'image'
+          ? formatImageQuotaError({ status: response.status, detail: rawDetail })
+          : formatAnalysisQuotaError({ status: response.status, detail: rawDetail })),
+        retryable: false,
+      }
+    }
+    if (kind === 'overloaded') {
+      return {
+        error: new Error(channelKind === 'image'
+          ? formatImageOverloadedError({ status: response.status, detail: rawDetail })
+          : formatAnalysisOverloadedError({ status: response.status, detail: rawDetail })),
+        retryable: false,
+      }
+    }
     return {
       error: new Error(errorMessageOf(body, fallback)),
       retryable: response.status === 404 || response.status === 405,
     }
   }
   if (body === undefined) {
-    const type = response.headers.get('content-type') ?? 'unknown content-type'
-    const sample = text.replace(/\s+/g, ' ').trim().slice(0, 160)
+    const type = response.headers.get('content-type')?.split(';')[0]?.trim() || 'unknown'
+    // 不回显上游原始响应体片段，避免把内部页或错误堆栈泄漏到前端
     return {
-      error: new Error(`模型接口返回了非 JSON 响应（HTTP ${response.status}, ${type}）${sample === '' ? '' : `：${sample}`}`),
+      error: new Error(`模型接口返回了非 JSON 响应（HTTP ${response.status}，${type}），请检查 API 地址是否正确`),
       retryable: true,
     }
   }
@@ -152,14 +226,15 @@ async function fetchModelRecords(url: string, apiKey: string): Promise<ModelList
   return { records, retryable: false }
 }
 
-async function listModelRecords(config: ModelListConfig): Promise<ModelRecord[]> {
+async function listModelRecords(config: ModelListConfig, channelKind: 'analysis' | 'image' = 'analysis'): Promise<ModelRecord[]> {
   const urls = modelListUrls(config)
   let lastError: Error | undefined
   for (const url of urls) {
     let attempt: ModelListAttempt
     try {
-      attempt = await fetchModelRecords(url, config.apiKey)
+      attempt = await fetchModelRecords(url, config.apiKey, config.signal, channelKind)
     } catch (error) {
+      if (config.signal?.aborted) throw error
       lastError = error instanceof Error ? error : new Error(String(error))
       continue
     }
@@ -221,7 +296,7 @@ export async function listOpenAIModels(config: ModelListConfig): Promise<string[
 /** List only models that advertise or conventionally represent image generation. */
 export async function listImageModels(config: ModelListConfig): Promise<string[]> {
   const native = resolveChannelProtocol(config.apiUrl, config.protocol) === 'gemini-native'
-  return [...new Set((await listModelRecords(config)).filter(record => isImageModelRecord(record) || (native && hasImageGenerationCapability(record) !== false && /^gemini-nano-banana-/i.test(record.id))).map(record => record.id))]
+  return [...new Set((await listModelRecords(config, 'image')).filter(record => isImageModelRecord(record) || (native && hasImageGenerationCapability(record) !== false && /^gemini-nano-banana-/i.test(record.id))).map(record => record.id))]
     .sort((a, b) => a.localeCompare(b))
 }
 
@@ -291,7 +366,7 @@ export async function chatComplete(config: PromptModelConfig, options: ChatOptio
     }),
     ...options.signal === undefined ? {} : { signal: options.signal },
   })
-  const body = await responseJson(response)
+  const body = await responseJson(response, config.model.trim())
   const choices = Array.isArray(body.choices) ? body.choices : []
   if (options.requireCompletePlan && (choices[0] as { finish_reason?: string } | undefined)?.finish_reason === 'length') {
     throw new PlanOutputError('分析模型输出达到长度上限，方案被截断')

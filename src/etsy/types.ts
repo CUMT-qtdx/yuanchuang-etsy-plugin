@@ -88,6 +88,7 @@ export interface ProductImage {
   slotLabel?: string
   slotPrompt?: string
   slotRequest?: GenerateRequest
+  sharedPlan?: boolean
   visualRules?: FeltApplication
   renderSettings?: Pick<GenerateRequest, 'model' | 'channelId' | 'upstream' | 'quality' | 'detail' | 'size'>
   viewRequest?: GenerateRequest
@@ -176,6 +177,8 @@ export interface EtsyProduct {
   copyVersions: EtsyCopy[]
   /** 绣绷 / 挂饰 / 皮革按需生成的轻量 Etsy 标题与 13 标签（按 image.id 存储）。 */
   creativeCopies?: Record<string, EtsyCopy>
+  /** 用户显式通过预算设置锁定上限后，辅工作台按需文案不再自动抬高 maxCalls。 */
+  budgetLocked?: boolean
   calls: CallRecord[]
   options: { autoCheck: boolean; maxCalls: number; maxStageAttempts: number; timeoutMs: number; autoRevise: false }
   cancelled: boolean

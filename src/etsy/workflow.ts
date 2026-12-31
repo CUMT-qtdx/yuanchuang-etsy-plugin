@@ -1,7 +1,10 @@
 import { compositionTarget } from './felt/photography-contract.ts'
 import { createCompositionGuide } from './felt/composition-guide.ts'
 import { randomUUID } from 'node:crypto'
+import { rm } from 'node:fs/promises'
+import path from 'node:path'
 import { redownloadResultImage } from '../engine.ts'
+import { classifyUpstreamError, formatAnalysisOverloadedError, formatAnalysisQuotaError, formatImageOverloadedError, formatImageQuotaError, isAlreadyFriendlyUpstreamError } from '../quota-error.ts'
 import { clearRecoverableDownload, clearRecoverableDownloadsByPrefix, getRecoverableDownload, hasRecoverableDownload, rememberRecoverableDownload, takeRecoverableDownload, type RecoverableDownloadEntry } from '../result-download.ts'
 import type { GenerationTask, GenerateRequest, GeneratedImage } from '../protocol.ts'
 import type { GenerationTaskQueue } from '../task-queue.ts'
@@ -9,7 +12,7 @@ import type { PromptModelConfig } from '../prompt-enhancer.ts'
 import { EtsyStore } from './store.ts'
 import { prepareGeneratedImage } from '../metadata/generated.ts'
 import { liveEtsyModels, mergeCopyRepair, validateCopy, validateReferencePlan, type EtsyModels } from './models.ts'
-import { emptyStage, type CreationGroup, type CreativityMode, type CallRecord, type CopyContext, type EtsyProduct, type ProductImage, type ProductStart, type ReferencePlan, type Stage, type FinalDesign, type ViewAngle, type ReferenceInput } from './types.ts'
+import { emptyStage, type CreationGroup, type CreativityMode, type CallRecord, type CopyContext, type EtsyProduct, type ProductImage, type ProductStart, type ReferencePlan, type Stage, type FinalDesign, type ViewAngle, type ReferenceInput, type DesignPlan } from './types.ts'
 import { selectedCopy, productStages } from './selected-copy.ts'
 import { listingUsesEnglish } from './copy-style.ts'
 import { creativityMode, referenceGenerationPrompt, refinementPrompt } from './design-strategy.ts'
@@ -43,6 +46,10 @@ export class EtsyWorkflow {
   private groups: CreationGroup[] = []
   private serial: Promise<unknown> = Promise.resolve()
   private readonly controllers = new Map<string, AbortController>()
+  /** 免费重下在途令牌（productId:imageId → 本次令牌、项目与取消句柄），过期结果不得回写。 */
+  private readonly redownloads = new Map<string, { token: string; productId: string; controller: AbortController }>()
+  /** 阶段调度单调代号（productId:kind:target → 最新代号），丢弃取消后残留在队列中的过期闭包。 */
+  private readonly stageTokens = new Map<string, number>()
   private readonly generationTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly pending: Array<() => Promise<void>> = []
   private readonly unsubscribe: () => void
@@ -168,7 +175,7 @@ export class EtsyWorkflow {
   }
   async configureModels(action: () => Promise<void>): Promise<void> {
     await this.tx(async () => {
-      const busy = this.products.some(product => productStages(product).some(stage => ['queued', 'running'].includes(stage.status)))
+      const busy = this.redownloads.size > 0 || this.products.some(product => productStages(product).some(stage => ['queued', 'running'].includes(stage.status)))
       if (busy) throw new Error('请等待当前创作和文案任务完成后，再修改模型')
       await action()
     })
@@ -179,7 +186,8 @@ export class EtsyWorkflow {
       const product = this.products.find(product => product.id === id)
       if (!product) return { deleted: true, id }
       const stages = productStages(product)
-      if (stages.some(stage => stage && ['queued', 'running'].includes(stage.status)) || product.calls.some(call => this.controllers.has(call.id))) throw new Error('本组任务尚未结束，请先停止任务，稍候再删除')
+      const hasActiveRedownload = [...this.redownloads.values()].some(active => active.productId === id)
+      if (hasActiveRedownload || stages.some(stage => stage && ['queued', 'running'].includes(stage.status)) || product.calls.some(call => this.controllers.has(call.id))) throw new Error('本组任务尚未结束，请先停止任务，稍候再删除')
       this.deps.queue.removeProject(id)
       clearRecoverableDownloadsByPrefix(`product:${id}:`)
       await this.deps.cleanupProject?.(id)
@@ -226,18 +234,36 @@ export class EtsyWorkflow {
         }
         await this.store.save(product)
         this.products.unshift(product)
-        for (let i = 0; i < input.reorderBatch.length; i++) {
-          const slot = input.reorderBatch[i]
-          const item = product.images[i]
-          if (slot.engine !== 'ai' && slot.localResult) {
-            const match = /^data:(image\/(png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/.exec(slot.localResult)
-            if (!match) throw new Error('本机贴纸结果格式不支持')
-            item.files.push(await this.store.saveImage(product.id, { mime: match[1], b64: match[3] }))
-            item.generation = { status: 'completed', phase: 'completed', attempts: 0, finishedAt: Date.now() }
-            item.metadata = { status: 'unchanged', format: 'png', reason: '本机无损切块，无 AI 元数据', removedBlocks: 0, protectedBlocks: 0 }
-          } else if (slot.generation) {
-            await this.dispatchImage(product, item, slot.generation)
+        let failedIndex = -1
+        try {
+          for (let i = 0; i < input.reorderBatch.length; i++) {
+            failedIndex = i
+            const slot = input.reorderBatch[i]
+            const item = product.images[i]
+            if (slot.engine !== 'ai' && slot.localResult) {
+              const match = /^data:(image\/(png|jpeg|webp|gif));base64,([A-Za-z0-9+/=\r\n]+)$/.exec(slot.localResult)
+              if (!match) throw new Error('本机贴纸结果格式不支持')
+              item.files.push(await this.store.saveImage(product.id, { mime: match[1], b64: match[3] }))
+              item.generation = { status: 'completed', phase: 'completed', attempts: 0, finishedAt: Date.now() }
+              item.metadata = { status: 'unchanged', format: 'png', reason: '本机无损切块，无 AI 元数据', removedBlocks: 0, protectedBlocks: 0 }
+            } else if (slot.generation) {
+              await this.dispatchImage(product, item, slot.generation)
+            } else if (item.generation.status === 'queued') {
+              item.generation = { status: 'failed', attempts: 0, error: '贴纸槽位缺少可处理的数据，未派发', finishedAt: Date.now() }
+            }
           }
+        } catch (error) {
+          // 中途入库失败时把剩余未派发槽位结算为失败，避免永久 queued 锁死项目、模型设置与更新器。
+          const message = this.safeError(error)
+          product.images.forEach((row, index) => {
+            if (row.generation.status !== 'queued') return
+            row.generation = { status: 'failed', attempts: row.generation.attempts, error: index === failedIndex ? `贴纸入库失败：${message}` : '同批贴纸入库中断，本张未派发，可单独重排', finishedAt: Date.now() }
+            if (row.quality.status === 'queued') row.quality.status = 'skipped'
+          })
+          product.errors.push('贴纸批量入库中断：' + message)
+          this.settleCopyWithoutImages(product)
+          await this.persistFailure(product)
+          throw error
         }
         await this.store.save(product)
         return this.withLiveQueueMeta(product)
@@ -259,6 +285,7 @@ export class EtsyWorkflow {
           const slot = input.feltSlots?.[idx]
           if (slot) {
             img.slotLabel = slot.label
+            if (slot.sharedPlan) img.sharedPlan = true
             const baseSlotReq = slot.request ?? product.request
             const { image: _sImg, images: _sImgs, ...persistedReq } = baseSlotReq
             img.slotRequest = {
@@ -308,13 +335,33 @@ export class EtsyWorkflow {
       return this.withLiveQueueMeta(product)
     })
   }
+  /** 统一查找图片对应的设计方案：双模型 A/B 对比（sharedPlan）始终共享 plans[0]，防止模型 B 串用 plan-2。 */
+  private planFor(product: EtsyProduct, item: ProductImage): DesignPlan | undefined {
+    const plans = product.referencePlan?.plans
+    if (!plans?.length) return undefined
+    if (item.sharedPlan) return plans[0]
+    if (item.kind !== 'view' && !item.parentImageId && (item.slotLabel?.startsWith('模型A') || item.slotLabel?.startsWith('模型B'))) {
+      const baseSlots = product.images.filter(img => img.kind !== 'view' && !img.parentImageId)
+      if (baseSlots.length === 2 && baseSlots.every(img => img.slotLabel?.startsWith('模型A') || img.slotLabel?.startsWith('模型B'))) {
+        return plans[0]
+      }
+    }
+    return plans.find(plan => plan.id === item.planId)
+  }
+  private abortRedownload(productId: string, imageId: string, reason = '已有新的生成任务，已取消旧的免费重下'): void {
+    const slotKey = `${productId}:${imageId}`
+    const active = this.redownloads.get(slotKey)
+    if (!active) return
+    this.redownloads.delete(slotKey)
+    active.controller.abort(new Error(reason))
+  }
   private applyFeltRules(product: EtsyProduct, item: ProductImage, request: GenerateRequest): GenerateRequest {
-    const plan = product.referencePlan?.plans.find(plan => plan.id === item.planId)
+    const plan = this.planFor(product, item)
     const design = product.finalDesigns?.find(design => design.id === (item.finalDesignId ?? item.identityDesignId))
     const parent = product.images.find(image => image.id === item.parentImageId)
     const stage = item.kind === 'view' ? 'multi-view' : item.parentImageId ? 'refinement' : 'generation'
     const targetModel = this.deps.imageModel?.(request) ?? { model: request.upstream ?? request.model }
-    const photo = normalizePhotography(request.photography ?? item.visualRules?.photography ?? request.feltContext?.photography ?? parent?.visualRules?.photography ?? product.photography, { ...defaultPhotography(product.creationTask, stage !== 'generation'), ...(request.size !== 'auto' ? { aspect_ratio: request.size } : {}) })
+    const photo = normalizePhotography(request.photography ?? item.visualRules?.photography ?? item.slotRequest?.photography ?? request.feltContext?.photography ?? parent?.visualRules?.photography ?? product.photography, { ...defaultPhotography(product.creationTask, stage !== 'generation'), ...(request.size !== 'auto' ? { aspect_ratio: request.size } : {}) })
     const requirements = [product.facts.requirements, ...(product.designReferences ?? []).map(reference => reference.note), design?.notes].filter(Boolean).join('\n')
     const description = [plan?.name, plan?.direction, plan?.changes.join(' '), plan?.prompt, design?.spec?.summary, design?.spec?.locks.join(' '), product.facts.name].filter(Boolean).join('\n')
     // 旧项目的重试、精修同样改用当前材质规则，不再发送旧版长提示词。
@@ -351,8 +398,9 @@ export class EtsyWorkflow {
         applied = composeFeltPrompt(visualContext, targetModel.model, targetModel.subscription)
       }
     }
-    item.visualRules = applied
-    return { ...request, prompt: applyRulePackAppendix('felt', applied.prompt, applied.photography.photography_preset), feltContext: visualContext, size: applied.photography.aspect_ratio }
+    const finalPrompt = applyRulePackAppendix('felt', applied.prompt, applied.photography.photography_preset)
+    item.visualRules = finalPrompt === applied.prompt ? applied : { ...applied, prompt: finalPrompt }
+    return { ...request, prompt: finalPrompt, feltContext: visualContext, size: applied.photography.aspect_ratio }
   }
   private async dispatchImage(product: EtsyProduct, item: ProductImage, request: GenerateRequest): Promise<void> {
     if (product.cancelled || item.generation.status !== 'queued') return
@@ -387,13 +435,8 @@ export class EtsyWorkflow {
       const product = this.find(id)
       if (!product.referencePlan || product.cancelled || !product.images.some(image => image.kind !== 'view' && image.generation.status === 'queued')) return
       const references = await Promise.all(product.referenceFiles.map(file => this.store.dataUrl(id, file)))
-      const isAbCompare = product.images.length === 2
-        && product.images.every(img => img.slotLabel?.startsWith('模型A') || img.slotLabel?.startsWith('模型B'))
-      const sharedPlan = product.referencePlan.plans[0]
       for (const image of product.images) {
-        const plan = (isAbCompare && sharedPlan)
-          ? sharedPlan
-          : product.referencePlan.plans.find(plan => plan.id === image.planId)
+        const plan = this.planFor(product, image)
         if (image.kind !== 'view' && plan && image.generation.status === 'queued') {
           const baseReq = image.slotRequest ?? product.request
           await this.dispatchImage(product, image, {
@@ -477,7 +520,8 @@ export class EtsyWorkflow {
         current.referencePlan = { ...plan, creativity: creativityMode(current.creativity), visualRuleVersion: product.visualRuleVersion ?? FELT_RULES_VERSION }
         if (current.facts.name.startsWith('参考图设计')) current.facts.name = plan.name
         current.planning!.status = 'completed'; current.planning!.finishedAt = Date.now(); call.status = 'completed'; call.finishedAt = Date.now()
-        current.images.forEach((image, index) => { image.planId = plan.plans[index].id; image.version = 1 })
+        // 双模型对比的两个槽位共用同一方案，保证 A/B 条件等价。
+        current.images.forEach((image, index) => { image.planId = (image.sharedPlan ? plan.plans[0] : plan.plans[index]).id; image.version = 1 })
         await this.store.save(current)
       })
       await this.resumePlannedImages(id)
@@ -485,7 +529,8 @@ export class EtsyWorkflow {
       await this.tx(async () => {
         const current = this.find(id)
         current.planning!.status = current.cancelled ? 'cancelled' : controller.signal.aborted ? 'unknown' : 'failed'
-        current.planning!.error = this.safeError(error); call.status = current.planning!.status; call.error = current.planning!.error; call.finishedAt = Date.now()
+        current.planning!.error = this.safeAnalysisError(error, config.model, current.cancelled || controller.signal.aborted)
+        call.status = current.planning!.status; call.error = current.planning!.error; call.finishedAt = Date.now()
         for (const image of current.images) if (image.generation.attempts === 0) { image.generation.status = 'skipped'; image.quality.status = 'skipped' }
         for (const image of current.images) if (image.copyStage) { image.copyStage.status = 'skipped'; image.copyStage.error = '参考图分析未完成' }
         current.copyStage.status = current.cancelled ? 'cancelled' : 'skipped'; current.copyStage.error = '参考图分析未完成，未启动生图或文案'
@@ -529,7 +574,9 @@ export class EtsyWorkflow {
       if (task.result?.visualRules) item.visualRules = task.result.visualRules
       if (task.status !== 'completed' || !task.result?.images.length) {
         item.generation.status = task.status === 'cancelled' ? 'cancelled' : 'failed'
-        item.generation.error = task.error ?? '生成没有返回图片'
+        item.generation.error = task.status === 'cancelled'
+          ? (task.error ?? '任务已取消')
+          : this.safeImageError(task.error ?? '生成没有返回图片', item.renderSettings?.model ?? product.request.model)
         item.generation.finishedAt = Date.now()
         item.quality.status = 'skipped'
         if (item.copyStage) item.copyStage.status = 'skipped'
@@ -627,13 +674,26 @@ export class EtsyWorkflow {
       product.copyStage.status = 'skipped'; product.copyStage.error = '全部图片未成功，文案未启动；已保留生成错误供核查'
     }
   }
+  private nextStageToken(productId: string, kind: 'quality' | 'copy', target: string): number {
+    const key = `${productId}:${kind}:${target}`
+    const next = (this.stageTokens.get(key) ?? 0) + 1
+    this.stageTokens.set(key, next)
+    return next
+  }
+  private invalidateStageTokens(productId: string): void {
+    const prefix = `${productId}:`
+    for (const [key, value] of this.stageTokens) {
+      if (key.startsWith(prefix)) this.stageTokens.set(key, value + 1)
+    }
+  }
   private schedule(product: EtsyProduct): void {
     if (this.disposed || product.cancelled) return
     if (product.copyMode === 'per-image') {
       // 每张图独立准备文案；同一图片只派发一次，整体并发仍受后台队列限制。
       for (const image of product.images) if (image.kind !== 'view' && image.generation.status === 'completed' && image.copyStage?.status === 'queued') {
         image.copyStage.status = 'running'
-        this.enqueue(() => this.runStage(product.id, 'copy', image.id))
+        const token = this.nextStageToken(product.id, 'copy', image.id)
+        this.enqueue(() => this.runStage(product.id, 'copy', image.id, token))
       }
       this.syncSelectedCopy(product)
     }
@@ -642,12 +702,14 @@ export class EtsyWorkflow {
       else {
         // 本地调度标记不代表外部调用；runStage 会在持久化事务内再次检查。
         image.quality.status = 'running'
-        this.enqueue(() => this.runStage(product.id, 'quality', image.id))
+        const token = this.nextStageToken(product.id, 'quality', image.id)
+        this.enqueue(() => this.runStage(product.id, 'quality', image.id, token))
       }
     }
     if (product.copyMode !== 'per-image' && product.copyStage.status === 'queued' && !product.calls.some(call => call.stage === 'copy' && call.status === 'running') && product.images.some(image => image.generation.status === 'completed')) {
       product.copyStage.status = 'running'
-      this.enqueue(() => this.runStage(product.id, 'copy', product.id))
+      const token = this.nextStageToken(product.id, 'copy', product.id)
+      this.enqueue(() => this.runStage(product.id, 'copy', product.id, token))
     }
     for (const design of product.finalDesigns ?? []) if (design.multiViewAnchor && design.spec && product.images.some(image => image.finalDesignId === design.id && image.generation.status === 'queued')) this.enqueue(() => this.resumeViewImages(product.id, design.id))
   }
@@ -692,6 +754,15 @@ export class EtsyWorkflow {
       product.selectedImageId ??= parent.id; product.selectionRevision ??= 1
       if (!instruction.trim() || instruction.length > 2000) throw new Error('请输入两千字以内的修改要求')
       if (product.images.some(image => image.parentImageId === parent.id && image.generation.status === 'running')) throw new Error('这张图正在修改，请稍候')
+      // 角度图先完成主设计与视觉锚点校验，任何校验失败都不能污染 copyMode / cancelled 或遗留僵尸 queued 槽位。
+      let viewDesign: FinalDesign | undefined
+      let lockedViewReq: GenerateRequest | undefined
+      if (parent.kind === 'view') {
+        viewDesign = product.finalDesigns?.find(value => value.id === parent.finalDesignId)
+        if (!viewDesign) throw new Error('主设计不存在')
+        this.ensureViewAnchor(product, viewDesign)
+        lockedViewReq = this.lockedViewRequest(product, viewDesign, normalized)
+      }
       if (product.copyMode !== 'per-image') {
         if (product.copyStage.status === 'running') throw new Error('请等待当前文案请求完成后再修改图片')
         product.imageCopies ??= {}
@@ -706,20 +777,17 @@ export class EtsyWorkflow {
       const source = await this.store.dataUrl(id, parent.files[0])
       const references = await Promise.all(product.referenceFiles.slice(0, 4).map(file => this.store.dataUrl(id, file)))
       product.cancelled = false
-      const image: ProductImage = { id: randomUUID(), planId: parent.planId, parentImageId: parent.id, editInstruction: instruction.trim(), version: product.images.filter(image => image.planId === parent.planId).length + 1, generation: emptyStage(), quality: emptyStage(), files: [] }
+      const image: ProductImage = { id: randomUUID(), planId: parent.planId, ...(parent.sharedPlan ? { sharedPlan: true } : {}), parentImageId: parent.id, editInstruction: instruction.trim(), version: product.images.filter(image => image.planId === parent.planId).length + 1, generation: emptyStage(), quality: emptyStage(), files: [] }
       if (product.copyMode === 'per-image') { image.copyStage = emptyStage(); image.copyFactsRevision = product.factsRevision ?? 1 }
       if (parent.kind === 'view') { image.kind = 'view'; image.version = (parent.version ?? 1) + 1; image.finalDesignId = parent.finalDesignId; image.angle = parent.angle; image.copyStage = { status: 'skipped', attempts: 0 } }
       if (materialOnly) image.materialRepair = true
       if (viewRestart && !materialOnly) image.viewRestart = true
       else if (product.copyTiming === 'selected') image.copyStage = { status: 'skipped', attempts: 0 }
       product.images.push(image); if (image.kind !== 'view') product.pendingSelection = { imageId: image.id, revision: product.selectionRevision ?? 1 }
-      if (image.kind === 'view') {
-        const design = product.finalDesigns?.find(value => value.id === image.finalDesignId)
-        if (!design) throw new Error('主设计不存在')
-        this.ensureViewAnchor(product, design)
-        if (viewRestart && isSideBack(image.angle)) design.sideBackModel = { model: normalized.model, channelId: normalized.channelId }
-        image.viewRequest = this.lockedViewRequest(product, design, normalized)
-        this.enqueue(() => this.resumeViewImages(product.id, design.id))
+      if (image.kind === 'view' && viewDesign) {
+        if (viewRestart && isSideBack(image.angle)) viewDesign.sideBackModel = { model: normalized.model, channelId: normalized.channelId }
+        image.viewRequest = lockedViewReq
+        this.enqueue(() => this.resumeViewImages(product.id, viewDesign.id))
       }
       else {
         const master = [...product.finalDesigns ?? []].reverse().find(design => design.imageId === parent.id) ?? product.finalDesigns?.find(design => design.id === parent.identityDesignId)
@@ -783,7 +851,7 @@ export class EtsyWorkflow {
         const product = this.find(id), design = product.finalDesigns?.find(value => value.id === designId)
         if (!design?.materialPlanning) return
         const status = product.cancelled ? 'cancelled' : controller.signal.aborted ? 'unknown' : 'failed'
-        design.materialPlanning.status = status; design.materialPlanning.error = this.safeError(error)
+        design.materialPlanning.status = status; design.materialPlanning.error = this.safeAnalysisError(error, config?.model, product.cancelled || controller.signal.aborted)
         const record = call ?? product.calls.findLast(value => value.stage === 'material' && value.target === designId && value.status === 'running')
         if (record) { record.status = status; record.error = design.materialPlanning.error; record.finishedAt = Date.now() }
         await this.persistFailure(product)
@@ -904,6 +972,7 @@ export class EtsyWorkflow {
         product.options.maxCalls = product.calls.length + 1
       }
       clearRecoverableDownload(`product:${product.id}:${item.id}`)
+      this.abortRedownload(product.id, item.id)
       item.files = []
       item.metadata = undefined
       item.taskId = undefined
@@ -932,6 +1001,7 @@ export class EtsyWorkflow {
         product.options.maxCalls = product.calls.length + 1
       }
       clearRecoverableDownload(`product:${product.id}:${item.id}`)
+      this.abortRedownload(product.id, item.id)
       item.files = []
       item.metadata = undefined
       item.taskId = undefined
@@ -950,40 +1020,80 @@ export class EtsyWorkflow {
   /** 免费重下原图（0 扣费）：用上次上游已返回但拉取失败的图片链接重新下载并清理元数据，绝不重发付费生图。 */
   async redownloadImage(id: string, imageId: string): Promise<EtsyProduct> {
     const key = `product:${id}:${imageId}`
+    const slotKey = `${id}:${imageId}`
+    const token = randomUUID()
+    const controllerKey = `redownload:${token}`
+    const controller = new AbortController()
     const prep = await this.tx(async () => {
       if (this.disposed) throw new Error('商品工作流已关闭')
       if (this.deps.enabled?.() === false) throw new Error('生图插件已停用，请先在设置中启用')
       const product = this.find(id)
       const item = product.images.find(row => row.id === imageId)
       if (!item) throw new Error('找不到对应的图片记录')
-      if (['queued', 'running'].includes(item.generation.status)) throw new Error('这张图片正在处理中，请稍候')
+      if (this.redownloads.has(slotKey) || ['queued', 'running'].includes(item.generation.status)) throw new Error('这张图片正在处理中，请稍候')
       if (item.generation.status === 'completed' && item.files.length > 0) return { done: this.withLiveQueueMeta(product) }
       const entry = getRecoverableDownload(key)
       if (!entry) throw new Error('上次原图链接已过期或已清理，请点击「重试这张图」重新生成')
+      const expectedAttempts = item.generation.attempts
       product.cancelled = false
       item.generation.status = 'running'
       item.generation.phase = 'fetching'
       delete item.generation.error
       await this.store.save(product)
-      return { entry }
+      this.redownloads.set(slotKey, { token, productId: product.id, controller })
+      this.controllers.set(controllerKey, controller)
+      return { entry, expectedAttempts }
     })
     if ('done' in prep && prep.done) return prep.done
     const entry = prep.entry!
+    const expectedAttempts = prep.expectedAttempts!
     try {
-      const downloaded = await (this.deps.redownload ?? redownloadResultImage)(entry)
+      const aborted = new Promise<never>((_, reject) => {
+        if (controller.signal.aborted) reject(controller.signal.reason ?? new Error('用户取消；不代表上游取消计费'))
+        else controller.signal.addEventListener('abort', () => reject(controller.signal.reason ?? new Error('用户取消；不代表上游取消计费')), { once: true })
+      })
+      const downloaded = await Promise.race([
+        (this.deps.redownload ?? redownloadResultImage)(entry, controller.signal),
+        aborted,
+      ])
+      if (this.disposed || controller.signal.aborted || this.redownloads.get(slotKey)?.token !== token) {
+        return await this.tx(async () => this.withLiveQueueMeta(this.find(id)))
+      }
       const prepared = downloaded.metadata ? downloaded : (await prepareGeneratedImage(downloaded)).image
+      if (this.disposed || controller.signal.aborted || this.redownloads.get(slotKey)?.token !== token) {
+        return await this.tx(async () => this.withLiveQueueMeta(this.find(id)))
+      }
       return await this.tx(async () => {
         const product = this.find(id)
         const item = product.images.find(row => row.id === imageId)
         if (!item) throw new Error('找不到对应的图片记录')
-        item.files = [await this.store.saveImage(product.id, prepared)]
+        const stillMine = !this.disposed && !controller.signal.aborted && this.redownloads.get(slotKey)?.token === token
+          && !product.cancelled && item.generation.status === 'running' && item.generation.phase === 'fetching'
+          && item.generation.attempts === expectedAttempts
+        if (!stillMine) return this.withLiveQueueMeta(product)
+
+        const call = product.calls.findLast(row => row.stage === 'generation' && row.target === item.id)
+        const snapshot = {
+          files: [...item.files],
+          metadata: item.metadata,
+          generation: structuredClone(item.generation),
+          quality: structuredClone(item.quality),
+          copyStage: item.copyStage ? structuredClone(item.copyStage) : undefined,
+          copyFactsRevision: item.copyFactsRevision,
+          productCopyStage: structuredClone(product.copyStage),
+          selectedImageId: product.selectedImageId,
+          selectionRevision: product.selectionRevision,
+          call: call ? structuredClone(call) : undefined,
+          revision: product.revision,
+          updatedAt: product.updatedAt,
+        }
+        const savedFile = await this.store.saveImage(product.id, prepared)
+        item.files = [savedFile]
         item.metadata = prepared.metadata
         item.generation.status = 'completed'
         item.generation.phase = 'completed'
         item.generation.finishedAt = Date.now()
         delete item.generation.error
-        clearRecoverableDownload(key)
-        const call = product.calls.findLast(row => row.stage === 'generation' && row.target === item.id)
         if (call) {
           call.status = 'completed'
           delete call.error
@@ -993,19 +1103,59 @@ export class EtsyWorkflow {
           product.selectedImageId = item.id
           product.selectionRevision = 1
         }
-        if (product.copyMode === 'per-image' && !product.creative) {
-          item.copyStage ??= product.copyTiming === 'selected' || item.kind === 'view' ? { status: 'skipped', attempts: 0 } : emptyStage()
-          item.copyFactsRevision = product.factsRevision ?? 1
+        if (!product.creative) {
+          // 免费重下成功后复位此前因生图失败被标为 skipped/cancelled 的质检与文案阶段，确保下游队列衔接。
+          if (['skipped', 'cancelled'].includes(item.quality.status) && (product.options.autoCheck || item.kind === 'view')) {
+            item.quality = { status: 'queued', attempts: item.quality.attempts }
+          }
+          if (product.copyMode === 'per-image') {
+            if (item.kind === 'view' || product.copyTiming === 'selected') {
+              item.copyStage ??= { status: 'skipped', attempts: 0 }
+            } else if (!item.copyStage || ['skipped', 'cancelled'].includes(item.copyStage.status)) {
+              item.copyStage = { status: 'queued', attempts: item.copyStage?.attempts ?? 0 }
+            }
+            item.copyFactsRevision = product.factsRevision ?? 1
+          } else if (!product.copy && ['skipped', 'cancelled'].includes(product.copyStage.status)) {
+            product.copyStage = { status: 'queued', attempts: product.copyStage.attempts }
+          }
         }
-        await this.store.save(product)
+        try {
+          await this.store.save(product)
+        } catch (saveError) {
+          // store.save 失败时回滚全部内存字段并清理刚写入的孤儿图片文件。
+          item.files = snapshot.files
+          item.metadata = snapshot.metadata
+          item.generation = snapshot.generation
+          item.quality = snapshot.quality
+          if (snapshot.copyStage === undefined) delete item.copyStage
+          else item.copyStage = snapshot.copyStage
+          if (snapshot.copyFactsRevision === undefined) delete item.copyFactsRevision
+          else item.copyFactsRevision = snapshot.copyFactsRevision
+          product.copyStage = snapshot.productCopyStage
+          if (snapshot.selectedImageId === undefined) delete product.selectedImageId
+          else product.selectedImageId = snapshot.selectedImageId
+          if (snapshot.selectionRevision === undefined) delete product.selectionRevision
+          else product.selectionRevision = snapshot.selectionRevision
+          if (call && snapshot.call) Object.assign(call, snapshot.call)
+          product.revision = snapshot.revision
+          product.updatedAt = snapshot.updatedAt
+          await rm(path.join(this.store.root, product.id, savedFile), { force: true }).catch(() => {})
+          throw saveError
+        }
+        clearRecoverableDownload(key)
         this.schedule(product)
         return this.withLiveQueueMeta(product)
       })
     } catch (error) {
       const message = this.safeError(error)
       return await this.tx(async () => {
-        const product = this.find(id)
+        const product = this.products.find(row => row.id === id)
+        if (!product) throw error
         const item = product.images.find(row => row.id === imageId)
+        const stillMine = !this.disposed && !controller.signal.aborted && this.redownloads.get(slotKey)?.token === token
+          && !product.cancelled && item?.generation.status === 'running' && item.generation.phase === 'fetching'
+          && item.generation.attempts === expectedAttempts
+        if (!stillMine) return this.withLiveQueueMeta(product)
         if (item) {
           item.generation.status = 'failed'
           item.generation.phase = 'fetching'
@@ -1020,66 +1170,157 @@ export class EtsyWorkflow {
           call.error = message
           call.finishedAt = Date.now()
         }
-        await this.store.save(product)
+        await this.persistFailure(product)
         return this.withLiveQueueMeta(product)
       })
+    } finally {
+      this.controllers.delete(controllerKey)
+      if (this.redownloads.get(slotKey)?.token === token) this.redownloads.delete(slotKey)
     }
   }
-  /** 按需为绣绷 / 挂饰 / 皮革的指定成品图生成 Etsy 英文标题、中文译名与 13 个 SEO 标签（绝不自动扣费）。 */
+  /** 按需为绣绷 / 挂饰 / 皮革 / 贴纸的指定成品图生成 Etsy 英文标题、中文译名与 13 个 SEO 标签（绝不自动扣费）。 */
   async generateCreativeListing(id: string, imageId?: string): Promise<EtsyProduct> {
+    const controller = new AbortController()
     const prep = await this.tx(async () => {
       if (this.disposed) throw new Error('商品工作流已关闭')
       if (this.deps.enabled?.() === false) throw new Error('生图插件已停用，请先在设置中启用')
       const product = this.find(id)
       if (!product.creative) throw new Error('羊毛毡工作台已有专属文案面板')
+      if (product.calls.some(call => this.controllers.has(call.id) && call.status === 'cancelled')) throw new Error('正在结束上一次请求，请稍候再试')
       const target = (imageId ? product.images.find(row => row.id === imageId) : undefined)
         ?? product.images.find(row => row.generation.status === 'completed' && row.files.length > 0)
       if (!target || !target.files[0]) throw new Error('请先等成图完成后再生成标题与标签')
+      if (target.copyStage?.status === 'running' || product.calls.some(row => row.stage === 'copy' && row.target === target.id && row.status === 'running')) {
+        throw new Error('正在生成这张图片的标题与标签，请稍候')
+      }
+      const attempts = target.copyStage?.attempts ?? 0
+      if (attempts >= product.options.maxStageAttempts) throw new Error('已达到这张图片的文案生成次数上限')
       const config = this.deps.models().copy
       if (!config.apiUrl || !config.model) throw new Error('请先在顶部模型选择或设置中配置规划/文案模型')
       const imageDataUrl = await this.store.dataUrl(product.id, target.files[0])
       const kind = product.creative.kind
-      const kindLabel = kind === 'hoop' ? '手工刺绣毛毡绣绷装饰画'
+      const kindLabel = kind === 'hoop' ? '手工针毡刺绣绣绷装饰画'
         : kind === 'charm' ? '手工极简包包挂饰钥匙扣'
           : kind === 'leather' ? '手工定制激光雕刻皮革行李牌/护照夹'
-            : '防水模切贴纸套装'
+            : '模切贴纸套装'
+      // 仅填入各工作台真实使用的工艺材质：绣绷为仿木纹树脂框 + 针毡羊毛/棉麻布（不含 bamboo/wood/silk）；贴纸不硬编码 plastic/防水。
       const materials = kind === 'hoop'
-        ? 'wool, cotton, linen, bamboo, wood, silk'
+        ? 'wool, cotton, linen, resin'
         : kind === 'charm'
-          ? 'metal, glass, acrylic, resin, cotton, silk'
+          ? 'metal, glass, resin'
           : kind === 'leather'
             ? 'leather, metal'
-            : 'plastic'
+            : ''
       const packaging = kind === 'leather' && (product.creative.settings.product === 'travel_set' || product.creative.settings.scene === 'oak_giftbox')
         ? 'gift box, paper box'
         : product.facts.packaging
+      const studioFactsConfirmed = product.facts.confirmed || kind !== 'reorder'
       const copyFacts = {
         ...product.facts,
-        confirmed: true,
+        confirmed: studioFactsConfirmed,
         name: product.displayName?.trim() || product.facts.name || kindLabel,
         materials: product.facts.materials || materials,
         packaging,
-        processing: product.facts.processing || 'handmade, hand-crafted',
+        processing: product.facts.processing || (kind === 'reorder' ? '' : 'handmade, hand-crafted'),
         personalization: product.facts.personalization || (kind === 'leather' ? 'custom engraved monogram, name or logo' : kind === 'hoop' ? 'custom pet or portrait embroidery' : ''),
         requirements: [kindLabel, target.slotLabel ? `展示版本：${target.slotLabel}` : '', product.facts.requirements].filter(Boolean).join('；'),
       }
-      return { productId: product.id, imageId: target.id, config, copyFacts, imageDataUrl }
+      const prevCancelled = product.cancelled
+      const prevMaxCalls = product.options.maxCalls
+      product.cancelled = false
+      // 辅工作台初始 maxCalls 仅按生图张数分配；未显式锁定预算且该图尚未生成过文案时，在 100 硬上限内按需扩容 1 次，其余情况严守 maxCalls。
+      if (product.calls.length >= product.options.maxCalls && !product.budgetLocked && !product.creativeCopies?.[target.id] && product.options.maxCalls < 100) {
+        product.options.maxCalls = Math.min(100, product.calls.length + 1)
+      }
+      const call = await this.reserve(product, 'copy', target.id, config.model)
+      if (!call) {
+        product.cancelled = prevCancelled
+        product.options.maxCalls = prevMaxCalls
+        throw new Error('达到商品调用次数上限')
+      }
+      const prevCopyStage = target.copyStage ? structuredClone(target.copyStage) : undefined
+      target.copyStage = { status: 'running', attempts: attempts + 1, startedAt: Date.now() }
+      this.controllers.set(call.id, controller)
+      try {
+        await this.store.save(product)
+      } catch (saveError) {
+        this.controllers.delete(call.id)
+        call.status = 'failed'
+        call.error = this.safeError(saveError)
+        call.finishedAt = Date.now()
+        target.copyStage = prevCopyStage ?? { status: 'failed', attempts: attempts + 1, error: call.error, finishedAt: Date.now() }
+        await this.persistFailure(product)
+        throw saveError
+      }
+      return { productId: product.id, imageId: target.id, callId: call.id, config, copyFacts, imageDataUrl, timeoutMs: product.options.timeoutMs, userFactsConfirmed: product.facts.confirmed }
     })
-    const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 90_000)
+    const timer = setTimeout(() => controller.abort(new Error('文案请求超时，上游可能仍已计费，核对后再重试')), prep.timeoutMs)
     try {
-      const generated = await (this.deps.client ?? liveEtsyModels).copy(prep.config, prep.copyFacts, controller.signal, {
-        image: prep.imageDataUrl,
-        imageId: prep.imageId,
+      const aborted = new Promise<never>((_, reject) => {
+        if (controller.signal.aborted) reject(controller.signal.reason ?? new Error('用户取消；不代表上游取消计费'))
+        else controller.signal.addEventListener('abort', () => reject(controller.signal.reason ?? new Error('用户取消；不代表上游取消计费')), { once: true })
       })
+      const generated = await Promise.race([
+        (this.deps.client ?? liveEtsyModels).copy(prep.config, prep.copyFacts, controller.signal, {
+          image: prep.imageDataUrl,
+          imageId: prep.imageId,
+        }),
+        aborted,
+      ])
       return await this.tx(async () => {
         const product = this.find(prep.productId)
-        product.creativeCopies = { ...(product.creativeCopies ?? {}), [prep.imageId]: generated }
+        const target = product.images.find(row => row.id === prep.imageId)
+        const call = product.calls.find(row => row.id === prep.callId)
+        if (this.disposed || product.cancelled || controller.signal.aborted || call?.status === 'cancelled') {
+          if (call) { call.status = 'cancelled'; call.finishedAt = Date.now() }
+          if (target?.copyStage) { target.copyStage.status = 'cancelled'; target.copyStage.finishedAt = Date.now() }
+          await this.persistFailure(product)
+          throw new Error('标题与标签生成已取消')
+        }
+        const reminder = '文案依据工作台默认品类与工艺生成，上架前请人工核对实际材质、尺寸与包装。'
+        const finalCopy = prep.userFactsConfirmed
+          ? generated
+          : { ...generated, humanConfirmation: [...new Set([reminder, ...generated.humanConfirmation])] }
+        product.creativeCopies = { ...(product.creativeCopies ?? {}), [prep.imageId]: finalCopy }
+        if (target?.copyStage) {
+          target.copyStage.status = 'completed'
+          target.copyStage.finishedAt = Date.now()
+          delete target.copyStage.error
+        }
+        if (call) {
+          call.status = 'completed'
+          call.finishedAt = Date.now()
+          delete call.error
+        }
         await this.store.save(product)
         return this.withLiveQueueMeta(product)
       })
+    } catch (error) {
+      const normalizedMessage = this.safeAnalysisError(error, prep.config.model, controller.signal.aborted)
+      await this.tx(async () => {
+        const product = this.products.find(row => row.id === prep.productId)
+        if (!product) return
+        const target = product.images.find(row => row.id === prep.imageId)
+        const call = product.calls.find(row => row.id === prep.callId)
+        const status = product.cancelled ? 'cancelled' : controller.signal.aborted ? 'unknown' : 'failed'
+        const message = product.cancelled ? this.safeError(error) : normalizedMessage
+        if (call && call.status === 'running') {
+          call.status = status
+          call.error = message
+          call.finishedAt = Date.now()
+        }
+        if (target?.copyStage && target.copyStage.status === 'running') {
+          target.copyStage.status = status
+          target.copyStage.error = message
+          target.copyStage.finishedAt = Date.now()
+        }
+        await this.persistFailure(product)
+      })
+      if (normalizedMessage !== this.safeError(error)) throw new Error(normalizedMessage)
+      throw error
     } finally {
       clearTimeout(timer)
+      this.controllers.delete(prep.callId)
     }
   }
   async updateBudget(id: string, maxCalls: number): Promise<EtsyProduct> {
@@ -1087,6 +1328,7 @@ export class EtsyWorkflow {
       const product = this.find(id)
       if (!Number.isInteger(maxCalls) || maxCalls < product.calls.length || maxCalls > 100) throw new Error('调用上限须为已用次数到100之间的整数')
       product.options.maxCalls = maxCalls
+      product.budgetLocked = true
       await this.store.save(product); return structuredClone(product)
     })
   }
@@ -1255,7 +1497,7 @@ export class EtsyWorkflow {
         const product = this.find(id), current = product.finalDesigns?.find(design => design.id === designId)
         if (!current) return
         current.planning.status = product.cancelled ? 'cancelled' : controller.signal.aborted ? 'unknown' : 'failed'
-        current.planning.error = this.safeError(error)
+        current.planning.error = this.safeAnalysisError(error, config?.model, product.cancelled || controller.signal.aborted)
         const record = call ?? product.calls.findLast(record => record.stage === 'identity' && record.target === designId && record.status === 'running')
         if (record) { record.status = current.planning.status; record.error = current.planning.error; record.finishedAt = Date.now() }
         for (const image of product.images) if (image.finalDesignId === designId && image.generation.status === 'queued') { image.generation.status = 'skipped'; image.quality.status = 'skipped' }
@@ -1316,9 +1558,35 @@ export class EtsyWorkflow {
     } catch { /* 配置不可用时仍保留脱敏错误。 */ }
     return message.replace(/Bearer\s+\S+/gi, 'Bearer [已隐藏]').slice(0, 1200)
   }
-  private async runStage(id: string, kind: 'quality' | 'copy', target: string): Promise<void> {
+  private safeAnalysisError(error: unknown, model?: string, aborted = false): string {
+    const message = this.safeError(error)
+    if (aborted || isAlreadyFriendlyUpstreamError(message)) return message
+    const rec = error !== null && typeof error === 'object' ? error as { status?: unknown; code?: unknown; type?: unknown } : undefined
+    const status = typeof rec?.status === 'number' ? rec.status : undefined
+    const code = typeof rec?.code === 'string' || typeof rec?.code === 'number' ? rec.code : undefined
+    const type = typeof rec?.type === 'string' ? rec.type : undefined
+    const kind = classifyUpstreamError({ status, code, type, message })
+    if (kind === 'quota') return formatAnalysisQuotaError({ model, status, detail: message })
+    if (kind === 'overloaded') return formatAnalysisOverloadedError({ model, status, detail: message })
+    return message
+  }
+  private safeImageError(error: unknown, model?: string): string {
+    const message = this.safeError(error)
+    if (isAlreadyFriendlyUpstreamError(message)) return message
+    const rec = error !== null && typeof error === 'object' ? error as { status?: unknown; code?: unknown; type?: unknown } : undefined
+    const status = typeof rec?.status === 'number' ? rec.status : undefined
+    const code = typeof rec?.code === 'string' || typeof rec?.code === 'number' ? rec.code : undefined
+    const type = typeof rec?.type === 'string' ? rec.type : undefined
+    const kind = classifyUpstreamError({ status, code, type, message })
+    if (kind === 'quota') return formatImageQuotaError({ model, status, detail: message })
+    if (kind === 'overloaded') return formatImageOverloadedError({ model, status, detail: message })
+    return message
+  }
+  private async runStage(id: string, kind: 'quality' | 'copy', target: string, token?: number): Promise<void> {
+    const stageKey = `${id}:${kind}:${target}`
     let context: { product: EtsyProduct; stage: Stage; image?: ProductImage; call: CallRecord; config: PromptModelConfig; copyImage?: ProductImage } | undefined
     try { await this.tx(async () => {
+      if (token !== undefined && this.stageTokens.get(stageKey) !== token) return
       const product = this.find(id)
       const perImage = kind === 'copy' && product.copyMode === 'per-image'
       const image = kind === 'quality' || perImage ? product.images.find(image => image.id === target) : undefined
@@ -1326,6 +1594,8 @@ export class EtsyWorkflow {
       if (!stage) return
       if (product.cancelled || stage.status !== 'running') return
       if (kind === 'copy' && product.calls.some(call => call.stage === 'copy' && call.status === 'running' && (!perImage || call.target === target))) return
+      // 排队期间取消后立即重试会留下旧闭包；同一图片已有在途质检调用时丢弃重复闭包，杀绝双重计费。
+      if (kind === 'quality' && product.calls.some(call => call.stage === 'quality' && call.target === target && call.status === 'running')) return
       let config: PromptModelConfig
       try {
         if (this.deps.enabled?.() === false) throw new Error('生图插件已停用')
@@ -1369,7 +1639,7 @@ export class EtsyWorkflow {
       const client = this.deps.client ?? liveEtsyModels
       const previousCopy = context.copyImage ? product.imageCopies?.[context.copyImage.id] : undefined
       const copyContext: CopyContext | undefined = context.copyImage && (product.source === 'reference' || product.selectionConfirmed) ? {
-        imageId: context.copyImage.id, plan: product.referencePlan?.plans.find(plan => plan.id === context!.copyImage!.planId), image: await this.store.dataUrl(id, context.copyImage.files[0]), editInstruction: context.copyImage.editInstruction, parentImageId: context.copyImage.parentImageId,
+        imageId: context.copyImage.id, plan: this.planFor(product, context.copyImage), image: await this.store.dataUrl(id, context.copyImage.files[0]), editInstruction: context.copyImage.editInstruction, parentImageId: context.copyImage.parentImageId,
         ...(previousCopy?.factsRevision === (product.factsRevision ?? 1) && previousCopy.copy.fieldIssues?.length ? { repair: structuredClone(previousCopy.copy) } : {}),
       } : undefined
       const viewDesign = context.image?.kind === 'view' ? product.finalDesigns?.find(design => design.id === context!.image!.finalDesignId) : undefined
@@ -1391,7 +1661,7 @@ export class EtsyWorkflow {
         : await client.vision(config, product.facts, await this.store.dataUrl(id, context!.image!.files[0]),
           reviewSources ? await Promise.all(reviewSources.map(source => this.store.dataUrl(id, source.file))) : await Promise.all(product.referenceFiles.slice(0, 5).map(file => this.store.dataUrl(id, file))),
           viewDesign ? [] : await Promise.all(product.images.filter(image => image.id !== target && image.kind !== 'view').flatMap(image => image.files).slice(0, 3).map(file => this.store.dataUrl(id, file))), controller.signal,
-          { identity: viewDesign?.spec, angle: context!.image?.angle, ...(viewDesign ? {} : { creativity: product.creativity, plan: product.referencePlan?.plans.find(plan => plan.id === context!.image!.planId) }), editInstruction: context!.image!.editInstruction, designPreservation: context!.image!.visualRules?.designPreservation ? { ...context!.image!.visualRules.designPreservation, referenceRoles: (product.designReferences ?? []).map((reference, index) => ({ image: index + 2, role: reference.role, note: reference.note })) } : undefined, photography: context!.image!.visualRules?.photography, materialPreset: context!.image!.visualRules?.materialPreset, multiView })
+          { identity: viewDesign?.spec, angle: context!.image?.angle, ...(viewDesign ? {} : { creativity: product.creativity, plan: this.planFor(product, context!.image!) }), editInstruction: context!.image!.editInstruction, designPreservation: context!.image!.visualRules?.designPreservation ? { ...context!.image!.visualRules.designPreservation, referenceRoles: (product.designReferences ?? []).map((reference, index) => ({ image: index + 2, role: reference.role, note: reference.note })) } : undefined, photography: context!.image!.visualRules?.photography, materialPreset: context!.image!.visualRules?.materialPreset, multiView })
       const aborted = new Promise<never>((_, reject) => controller.signal.addEventListener('abort', () => reject(controller.signal.reason ?? new Error('请求取消')), { once: true }))
       const result = await Promise.race([work(), aborted])
       await this.tx(async () => {
@@ -1448,7 +1718,7 @@ export class EtsyWorkflow {
         const perImage = kind === 'copy' && current.copyMode === 'per-image'
         const stage = kind === 'copy' ? perImage ? current.images.find(image => image.id === target)!.copyStage! : current.copyStage : current.images.find(image => image.id === target)!.quality
         const status = current.cancelled ? 'cancelled' : controller.signal.aborted ? 'unknown' : 'failed'
-        call.status = status; call.error = this.safeError(error); call.finishedAt = Date.now()
+        call.status = status; call.error = this.safeAnalysisError(error, config.model, current.cancelled || controller.signal.aborted); call.finishedAt = Date.now()
         if (perImage) { stage.status = status; stage.error = call.error; stage.finishedAt = Date.now(); this.syncSelectedCopy(current) }
         else if (kind === 'copy' && current.selectedImageId && current.selectedImageId !== context!.copyImage?.id && !current.cancelled) this.restoreSelectedCopy(current)
         else { stage.status = status; stage.error = call.error; stage.finishedAt = Date.now() }
@@ -1489,18 +1759,29 @@ export class EtsyWorkflow {
           image.viewRequest = this.lockedViewRequest(product, design, generation ?? image.viewRequest ?? design.request)
           await this.store.save(product); this.enqueue(() => this.resumeViewImages(product.id, design.id)); return structuredClone(product)
         }
-        const plan = product.referencePlan?.plans.find(plan => plan.id === image.planId)
+        const plan = this.planFor(product, image)
         if (product.source === 'reference' && !plan) throw new Error('参考图分析尚未完成，请重新生成方案')
         const parent = image.parentImageId ? product.images.find(item => item.id === image.parentImageId) : undefined
         const references = await Promise.all(product.referenceFiles.slice(0, parent ? 4 : 5).map(file => this.store.dataUrl(id, file)))
         const source = parent?.files[0] ? await this.store.dataUrl(id, parent.files[0]) : references[0]
-        const request: GenerateRequest = { ...product.request,
+        const baseRequest = image.slotRequest ?? product.request
+        const master = parent
+          ? [...product.finalDesigns ?? []].reverse().find(design => design.imageId === parent.id)
+            ?? product.finalDesigns?.find(design => design.id === (image.identityDesignId ?? parent.identityDesignId))
+          : undefined
+        const fallbackPhoto = image.visualRules?.photography ?? baseRequest.photography ?? product.photography
+        const request: GenerateRequest = { ...baseRequest,
           materialPreset: CURRENT_MATERIAL,
-          ...(generation ? { model: generation.model, upstream: generation.upstream, channelId: generation.channelId, size: generation.size, quality: generation.quality, detail: generation.detail, photography: generation.photography ?? { ...normalizePhotography(image.visualRules?.photography ?? product.photography, defaultPhotography(product.creationTask, true)), ...(generation.size && generation.size !== 'auto' ? { aspect_ratio: generation.size } : {}) } } : {}),
+          ...(generation ? { model: generation.model, upstream: generation.upstream, channelId: generation.channelId, size: generation.size, quality: generation.quality, detail: generation.detail, photography: generation.photography ?? { ...normalizePhotography(fallbackPhoto, defaultPhotography(product.creationTask, true)), ...(generation.size && generation.size !== 'auto' ? { aspect_ratio: generation.size } : {}) } } : {}),
           ...(source ? { mode: 'edit', image: source, images: parent ? references : references.slice(1) } : {}),
-          prompt: image.editInstruction ? refinementPrompt(image.editInstruction, product.creativity === 'preserve') : plan && product.referencePlan ? referenceGenerationPrompt(product.referencePlan, plan, creativityMode(product.creativity), product.facts.requirements, CURRENT_MATERIAL) : product.request.prompt }
+          prompt: image.editInstruction
+            ? refinementPrompt(image.editInstruction, product.creativity === 'preserve') + (master?.spec ? `\nCurrent identity card: ${JSON.stringify(identityCard(master.spec))}` : '')
+            : plan && product.referencePlan
+              ? referenceGenerationPrompt(product.referencePlan, plan, creativityMode(product.creativity), product.facts.requirements, CURRENT_MATERIAL)
+              : baseRequest.prompt }
         product.cancelled = false
         clearRecoverableDownload(`product:${product.id}:${image.id}`)
+        this.abortRedownload(product.id, image.id)
         image.generation = { status: 'queued', attempts: image.generation.attempts }
         image.quality = { status: 'queued', attempts: image.quality.attempts }
         if (product.copyMode === 'per-image') { image.copyStage = { status: product.copyTiming === 'selected' ? 'skipped' : 'queued', attempts: image.copyStage?.attempts ?? 0 }; image.copyFactsRevision = product.factsRevision ?? 1 }
@@ -1530,6 +1811,7 @@ export class EtsyWorkflow {
   async cancel(id: string): Promise<EtsyProduct> {
     return this.tx(async () => {
       const product = this.find(id); product.cancelled = true
+      this.invalidateStageTokens(id)
       delete product.pendingSelection
       for (const design of product.finalDesigns ?? []) if (['queued', 'running'].includes(design.planning.status)) design.planning.status = 'cancelled'
       for (const design of product.finalDesigns ?? []) if (design.materialPlanning && ['queued', 'running'].includes(design.materialPlanning.status)) design.materialPlanning.status = 'cancelled'
@@ -1546,6 +1828,11 @@ export class EtsyWorkflow {
       if (product.copyMode === 'per-image') this.syncSelectedCopy(product)
       for (const call of product.calls) if (call.status === 'running' || call.status === 'queued') {
         call.status = 'cancelled'; this.controllers.get(call.id)?.abort(new Error('用户取消；不代表上游取消计费'))
+      }
+      for (const [slotKey, active] of this.redownloads) {
+        if (active.productId !== id) continue
+        this.redownloads.delete(slotKey)
+        active.controller.abort(new Error('用户取消；不代表上游取消计费'))
       }
       await this.store.save(product); return structuredClone(product)
     })
@@ -1738,6 +2025,7 @@ export class EtsyWorkflow {
   dispose(): void {
     this.disposed = true; this.unsubscribe(); this.pending.length = 0
     for (const controller of this.controllers.values()) controller.abort(new Error('宿主退出，请核对请求状态'))
+    this.redownloads.clear()
     for (const timer of this.generationTimers.values()) clearTimeout(timer)
     this.generationTimers.clear()
   }

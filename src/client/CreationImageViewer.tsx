@@ -10,6 +10,9 @@ export interface CreationPreviewImage { id: string; src: string; title: string; 
 // 与宿主已有预览采用相同的页面内弹层方式，避免桌面壳拦截新窗口。
 export function CreationImageViewer(props: { images: CreationPreviewImage[]; index: number; onIndex: (index: number) => void; onClose: () => void }): React.JSX.Element | null {
   const { images, index, onIndex, onClose } = props, image = images[index]
+  const hasImage = Boolean(image)
+  const onCloseRef = useRef(onClose)
+  onCloseRef.current = onClose
   const dialog = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null)
   const [natural, setNatural] = useState({ width: 0, height: 0 }), [available, setAvailable] = useState({ width: 0, height: 0 })
   const [zoom, setZoom] = useState<number | null>(null), [failed, setFailed] = useState(false)
@@ -18,6 +21,10 @@ export function CreationImageViewer(props: { images: CreationPreviewImage[]; ind
   const imageWidth = natural.width * scale, imageHeight = natural.height * scale
 
   useEffect(() => {
+    if (!hasImage) {
+      onCloseRef.current()
+      return
+    }
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : undefined
     const overflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'; dialog.current?.focus()
@@ -27,12 +34,13 @@ export function CreationImageViewer(props: { images: CreationPreviewImage[]; ind
     })
     if (stage.current) observer.observe(stage.current)
     return () => { observer.disconnect(); document.body.style.overflow = overflow; if (previous?.isConnected) previous.focus({ preventScroll: true }) }
-  }, [])
+  }, [hasImage])
   useEffect(() => { setNatural({ width: 0, height: 0 }); setZoom(null); setFailed(false) }, [image?.src])
   useEffect(() => {
     if (stage.current) { stage.current.scrollLeft = Math.max(0, (imageWidth + 24 - stage.current.clientWidth) / 2); stage.current.scrollTop = Math.max(0, (imageHeight + 24 - stage.current.clientHeight) / 2) }
   }, [imageWidth, imageHeight])
   useEffect(() => {
+    if (!hasImage) return
     const keydown = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose() }
       else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && images.length > 1) {
@@ -46,7 +54,7 @@ export function CreationImageViewer(props: { images: CreationPreviewImage[]; ind
     }
     window.addEventListener('keydown', keydown, true)
     return () => window.removeEventListener('keydown', keydown, true)
-  }, [images.length, index, onClose, onIndex])
+  }, [hasImage, images.length, index, onClose, onIndex])
   if (!image) return null
   const step = (amount: number): void => onIndex((index + amount + images.length) % images.length)
   const resize = (factor: number): void => setZoom(Math.max(Math.min(fit, 0.1), Math.min(4, scale * factor)))

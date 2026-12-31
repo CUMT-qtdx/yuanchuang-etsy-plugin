@@ -142,9 +142,11 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
         metadata: img.metadata,
       }))
   const selectedSlot = allSlots[index] ?? allSlots[0]
-  const pic = selectedSlot?.url
-    ? { id: selectedSlot.id, url: selectedSlot.url, label: selectedSlot.label, model: selectedSlot.model, quality: selectedSlot.quality, durationMs: selectedSlot.durationMs, metadata: selectedSlot.metadata }
-    : (record?.images[index] ?? record?.images[0])
+  const firstReadySlot = allSlots.find(slot => !!slot.url)
+  const activeSlot = selectedSlot?.url ? selectedSlot : firstReadySlot
+  const pic = activeSlot?.url
+    ? { id: activeSlot.id, url: activeSlot.url, label: activeSlot.label, model: activeSlot.model, quality: activeSlot.quality, durationMs: activeSlot.durationMs, metadata: activeSlot.metadata }
+    : (record?.images[0] ? { ...record.images[0], id: record.images[0].id ?? `${record.id}-0` } : undefined)
   const compareSource = beforeUrl ?? record?.subject ?? refs.subject
   const displayedUrl = compareBefore && compareSource ? compareSource : pic?.url
   const actual = dimensions && displayedUrl === dimensions.url ? dimensions : undefined
@@ -161,11 +163,17 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
   const canRevise = !!pic && !!reviseText.trim() && !busy && !pending
   const cleanPart = (s: string): string => s.replace(/[\\/:*?"<>|\s]+/g, '').slice(0, 14)
   const previews = record?.images.map((image, i) => ({
-    id: record.id + '_' + i,
+    id: image.id ?? `${record.id}-${i}`,
     src: image.url,
     title: [record.title, image.label || `第 ${i + 1} 张`].filter(Boolean).join(' · '),
     downloadName: ['挂饰', cleanPart(image.label || material.scene.label), String(i + 1)].filter(Boolean).join('-'),
   })) ?? []
+  const activePreviewIndex = pic
+    ? (() => {
+        const byId = previews.findIndex(p => p.id === pic.id)
+        return byId >= 0 ? byId : previews.findIndex(p => p.src === pic.url)
+      })()
+    : -1
   const activeCopy = pic && record?.creativeCopies ? record.creativeCopies[pic.id] : undefined
 
   function reuse(item: RecordItem): void {
@@ -282,7 +290,10 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
   const download = async (): Promise<void> => {
     if (!pic || downloading) return
     setDownloading(true); setError('')
-    try { await props.download(pic.url, previews[index]?.downloadName || '挂饰主图') }
+    try {
+      const targetPreview = activePreviewIndex >= 0 ? previews[activePreviewIndex] : undefined
+      await props.download(pic.url, targetPreview?.downloadName || '挂饰主图')
+    }
     catch (caught) { setError(failure(caught)) }
     finally { setDownloading(false) }
   }
@@ -351,11 +362,34 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
     } else reset()
   }, [props.active, props.openRecord, props.history, submitting, revising])
 
-  const totalPics = record?.images.length ?? 0
+  const readySlotIndices = allSlots.reduce<number[]>((acc, slot, i) => {
+    if (slot.url) acc.push(i)
+    return acc
+  }, [])
+  const totalPics = readySlotIndices.length
   const stepImage = (delta: -1 | 1): void => {
-    if (totalPics < 2) return
+    if (readySlotIndices.length < 2) return
     setCompareBefore(false)
-    setIndex(cur => (cur + delta + totalPics) % totalPics)
+    setIndex(cur => {
+      const pos = readySlotIndices.indexOf(cur)
+      const basePos = pos >= 0 ? pos : 0
+      return readySlotIndices[(basePos + delta + readySlotIndices.length) % readySlotIndices.length]
+    })
+  }
+  const handleLightboxIndex = (nextPreviewIdx: number): void => {
+    const target = previews[nextPreviewIdx]
+    if (!target) return
+    const slotIdx = allSlots.findIndex(slot => slot.id === target.id && !!slot.url)
+    if (slotIdx >= 0) {
+      setCompareBefore(false)
+      setIndex(slotIdx)
+      return
+    }
+    const byUrl = allSlots.findIndex(slot => slot.url === target.src)
+    if (byUrl >= 0) {
+      setCompareBefore(false)
+      setIndex(byUrl)
+    }
   }
 
   return <section
@@ -719,8 +753,8 @@ export function CharmStudio(props: CharmStudioProps): React.JSX.Element {
       </aside>
     </div>
 
-    {props.active && lightbox && previews.length > 0 && (
-      <CreationImageViewer images={previews} index={index} onIndex={setIndex} onClose={() => setLightbox(false)} />
+    {props.active && lightbox && previews.length > 0 && activePreviewIndex >= 0 && (
+      <CreationImageViewer images={previews} index={activePreviewIndex} onIndex={handleLightboxIndex} onClose={() => setLightbox(false)} />
     )}
   </section>
 }

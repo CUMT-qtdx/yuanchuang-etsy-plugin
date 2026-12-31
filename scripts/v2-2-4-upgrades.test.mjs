@@ -20,7 +20,7 @@ test('独立规则包热更新：按工作台单独生效、附加提示词并�
     assert.equal(initial.items.length, 5)
     assert.ok(initial.items.every(i => i.source === 'builtin'))
 
-    const fakeManifest = {
+    const staleManifest = {
       schema: 1,
       updatedAt: '2026-12-25T12:00:00Z',
       packs: {
@@ -29,6 +29,27 @@ test('独立规则包热更新：按工作台单独生效、附加提示词并�
           workroom: 'leather',
           ruleVersion: 'leather_rules_v1_1',
           updatedAt: '2026-12-25T12:00:00Z',
+          summary: '低于内置 v2 的旧版规则包应被防降级拦截',
+          promptAppendix: 'STALE_RULE_MUST_NOT_APPLY',
+        },
+      },
+    }
+    const staleChecked = await checkRemoteRulePacks('https://mock.local/manifest.json', async () => new Response(JSON.stringify(staleManifest), { status: 200 }))
+    assert.equal(staleChecked.items.find(i => i.workroom === 'leather')?.updateAvailable, false)
+    await assert.rejects(() => applyRemoteRulePack('leather'), /降级/)
+    const staleSynced = await syncRemoteRulePacks('https://mock.local/manifest.json', async () => ({ ok: true, json: async () => staleManifest }))
+    assert.equal(staleSynced.updated.length, 0)
+    assert.equal(applyRulePackAppendix('leather', 'BASE_PROMPT', 'oak_giftbox'), 'BASE_PROMPT')
+
+    const fakeManifest = {
+      schema: 1,
+      updatedAt: '2026-12-29T12:00:00Z',
+      packs: {
+        leather: {
+          schema: 1,
+          workroom: 'leather',
+          ruleVersion: 'leather_rules_v2_1',
+          updatedAt: '2026-12-29T12:00:00Z',
           summary: '强化十字纹同色微凹立体边缘光',
           promptAppendix: 'HOTFIX_RULE: Keep Saffiano deboss crisp.',
           sceneAppendices: { oak_giftbox: 'HOTFIX_BOX: Keep gift bag softly angled.' },
@@ -42,7 +63,7 @@ test('独立规则包热更新：按工作台单独生效、附加提示词并�
     await applyRemoteRulePack('leather')
     const after = listRulePackStatuses()
     assert.equal(after.items.find(i => i.workroom === 'leather')?.source, 'hot-updated')
-    assert.equal(after.items.find(i => i.workroom === 'leather')?.activeRuleVersion, 'leather_rules_v1_1')
+    assert.equal(after.items.find(i => i.workroom === 'leather')?.activeRuleVersion, 'leather_rules_v2_1')
     assert.equal(after.items.find(i => i.workroom === 'charm')?.source, 'builtin')
 
     const enhanced = applyRulePackAppendix('leather', 'BASE_PROMPT', 'oak_giftbox')

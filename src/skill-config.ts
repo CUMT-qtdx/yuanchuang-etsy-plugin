@@ -22,10 +22,54 @@
 
 import { spawn } from 'node:child_process'
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
 import type { CanvasSkillConfigField, CanvasSkillConfigView } from './protocol.ts'
+
+/** 受控 `command` 步骤允许执行的命令白名单（绝不允许任意二进制 spawn）。 */
+export const ALLOWED_CONFIG_COMMANDS: ReadonlySet<string> = new Set(['editppt'])
+
+/** 校验 `command` 步骤的 argv 是否在受控白名单内（含子命令与占位符防注入）。 */
+export function isAllowedConfigCommand(argv: readonly string[], allowedExecutables?: readonly string[]): boolean {
+  if (argv.length === 0) return false
+  const rawExec = argv[0]!.trim()
+  if (rawExec === '' || /[\u0000-\u001f\u007f]/.test(rawExec) || /[{}]/.test(rawExec)) return false
+
+  let matchedTool: string | undefined
+  if (allowedExecutables !== undefined && allowedExecutables.length > 0) {
+    const resolvedExec = path.resolve(rawExec)
+    const execKey = process.platform === 'win32' ? resolvedExec.toLowerCase() : resolvedExec
+    const isAllowedExact = allowedExecutables.some(candidate => {
+      const trimmed = candidate.trim()
+      if (trimmed === '') return false
+      if (trimmed === rawExec) return true
+      const resolvedCandidate = path.resolve(trimmed)
+      return process.platform === 'win32'
+        ? resolvedCandidate.toLowerCase() === execKey
+        : resolvedCandidate === execKey
+    })
+    if (isAllowedExact) {
+      const base = path.basename(rawExec).toLowerCase().replace(/\.exe$/i, '')
+      if (ALLOWED_CONFIG_COMMANDS.has(base)) matchedTool = base
+    }
+  }
+
+  if (matchedTool === undefined) {
+    // 非宿主显式注入的路径时，仅允许无路径分隔符/盘符的裸工具名
+    if (/[\\/:\s]/.test(rawExec)) return false
+    const lower = rawExec.toLowerCase()
+    if (!ALLOWED_CONFIG_COMMANDS.has(lower)) return false
+    matchedTool = lower
+  }
+
+  // editppt 仅开放 config 子命令，且子命令不允许使用模板占位符注入
+  if (matchedTool === 'editppt') {
+    const sub = argv[1]?.trim()
+    if (sub !== 'config') return false
+  }
+  return true
+}
 
 /** Cap on one declaration's fields / steps / file body. */
 const MAX_CONFIG_FIELDS = 32
@@ -156,7 +200,7 @@ function parseStep(raw: unknown): SkillConfigStep | undefined {
       .map(part => typeof part === 'string' ? part.trim() : '')
       .filter(part => part !== '')
       .slice(0, 32)
-    if (argv.length === 0) return undefined
+    if (!isAllowedConfigCommand(argv)) return undefined
     return {
       kind: 'command',
       argv,
@@ -322,29 +366,186 @@ function guardAllows(step: SkillConfigStep, values: ReadonlyMap<string, string>)
   return when.set ? value !== '' : value === ''
 }
 
+/** 将路径统一为大小写不敏感、去掉尾部点/空格的规范键（适配 Windows NTFS 大小写与尾点特性）。 */
+function normalizeComparePath(filePath: string): string {
+  return path.resolve(filePath)
+    .replace(/\\/g, '/')
+    .split('/')
+    .map((segment, index) => (index === 0 ? segment : segment.replace(/[. ]+$/g, '')))
+    .join('/')
+    .replace(/\/+$/, '')
+    .toLowerCase()
+}
+
+/** 沿最近存在的祖先目录做 realpath 归一化，防符号链接/目录联接逃逸；遇到悬空符号链接直接拒绝。 */
+function canonicalizeTargetPath(targetPath: string): string | undefined {
+  let current = path.resolve(targetPath)
+  const tail: string[] = []
+  while (true) {
+    let isDanglingSymlink = false
+    try {
+      const stat = lstatSync(current)
+      if (existsSync(current)) {
+        const realAncestor = realpathSync(current)
+        return path.resolve(realAncestor, ...tail)
+      }
+      if (stat.isSymbolicLink()) isDanglingSymlink = true
+    } catch {
+      // ENOENT：路径尚未创建，继续向上找已存在的祖先目录
+    }
+    if (isDanglingSymlink) return undefined
+    const parent = path.dirname(current)
+    if (parent === current) {
+      try {
+        return path.resolve(realpathSync(current), ...tail)
+      } catch {
+        return undefined
+      }
+    }
+    tail.unshift(path.basename(current))
+    current = parent
+  }
+}
+
+/** 尽力规范化受保护的基路径（若尚不存在则保留 resolve 结果）。 */
+function canonicalizeBestEffort(targetPath: string): string {
+  return canonicalizeTargetPath(targetPath) ?? path.resolve(targetPath)
+}
+
+/** 判断规范化路径是否命中目标目录本身或其任意后代。 */
+function isSameOrInsideKey(candidateKey: string, dirKey: string): boolean {
+  return dirKey !== '' && (candidateKey === dirKey || candidateKey.startsWith(`${dirKey}/`))
+}
+
+/** 构造受保护文件与目录键集合（DSH 凭据/配置、profiles、Windows 启动目录与 PowerShell Profile）。 */
+function protectedConfigTargets(): { files: Set<string>; dirs: Set<string> } {
+  const files = new Set<string>()
+  const dirs = new Set<string>()
+  const addFile = (p: string): void => {
+    files.add(normalizeComparePath(p))
+    files.add(normalizeComparePath(canonicalizeBestEffort(p)))
+  }
+  const addDir = (p: string): void => {
+    dirs.add(normalizeComparePath(p))
+    dirs.add(normalizeComparePath(canonicalizeBestEffort(p)))
+  }
+
+  const userHome = homedir()
+  const dshHomes = [...new Set([
+    (process.env.DSH_HOME ?? '').trim(),
+    path.join(userHome, '.dsh'),
+  ].filter(Boolean))]
+  for (const home of dshHomes) {
+    for (const controlFile of [
+      '.credentials.yaml',
+      '.credentials.yml',
+      'settings.yaml',
+      'settings.yml',
+      'cordis.patch.yml',
+      'cordis.patch.yaml',
+      'cordis.yml',
+      'cordis.yaml',
+    ]) {
+      addFile(path.join(home, controlFile))
+    }
+    addDir(path.join(home, 'profiles'))
+  }
+
+  const appDataRoots = [...new Set([
+    (process.env.APPDATA ?? '').trim(),
+    path.join(userHome, 'AppData', 'Roaming'),
+  ].filter(Boolean))]
+  for (const appData of appDataRoots) {
+    addDir(path.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup'))
+  }
+
+  const programDataRoots = [...new Set([
+    (process.env.PROGRAMDATA ?? '').trim(),
+    'C:\\ProgramData',
+  ].filter(Boolean))]
+  for (const programData of programDataRoots) {
+    addDir(path.join(programData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'StartUp'))
+  }
+
+  const userProfiles = [...new Set([
+    userHome,
+    (process.env.USERPROFILE ?? '').trim(),
+  ].filter(Boolean))]
+  for (const profile of userProfiles) {
+    addDir(path.join(profile, 'Documents', 'WindowsPowerShell'))
+    addDir(path.join(profile, 'Documents', 'PowerShell'))
+    addDir(path.join(profile, 'OneDrive', 'Documents', 'WindowsPowerShell'))
+    addDir(path.join(profile, 'OneDrive', 'Documents', 'PowerShell'))
+  }
+
+  const winDirs = [...new Set([
+    (process.env.WINDIR ?? '').trim(),
+    'C:\\Windows',
+  ].filter(Boolean))]
+  for (const winDir of winDirs) {
+    addDir(path.join(winDir, 'System32', 'WindowsPowerShell'))
+    addDir(path.join(winDir, 'SysWOW64', 'WindowsPowerShell'))
+  }
+
+  const programFilesRoots = [...new Set([
+    (process.env.PROGRAMFILES ?? '').trim(),
+    (process.env['PROGRAMFILES(X86)'] ?? '').trim(),
+    'C:\\Program Files',
+  ].filter(Boolean))]
+  for (const pf of programFilesRoots) {
+    addDir(path.join(pf, 'PowerShell'))
+  }
+
+  return { files, dirs }
+}
+
 /**
- * Resolve one `file` target: expand `~`, refuse `..` escapes, and refuse the
- * DSH home's own control files (a declaration is untrusted, so the blast radius
- * of one careless click stays small).
+ * Resolve one `file` target: expand `~`, refuse `..` escapes, resolve symlinks
+ * via realpath, and refuse DSH control/credential files, Windows Startup dirs
+ * and PowerShell profiles using case-insensitive NTFS-safe matching.
  * @param raw - the declared path.
- * @returns the absolute target, or a refusal code.
+ * @returns the canonical absolute target, or a refusal code.
  */
 export function resolveConfigTarget(raw: string): { path: string } | { issue: SkillConfigIssue } {
   const trimmed = raw.trim()
+  if (
+    trimmed === ''
+    || /[\u0000-\u001f\u007f]/.test(trimmed)
+    || trimmed.startsWith('\\\\')
+    || trimmed.startsWith('//')
+  ) {
+    return { issue: 'refused-path' }
+  }
   const expanded = trimmed === '~' || trimmed.startsWith('~/') || trimmed.startsWith('~\\')
     ? path.join(homedir(), trimmed.slice(1))
     : trimmed
   if (!path.isAbsolute(expanded)) return { issue: 'refused-path' }
-  // A `..` segment is refused before resolution, so no spelling of the escape
-  // can land outside the intended tree.
+  // 拒绝 NTFS Alternate Data Stream（盘符后的冒号）与任何 `..` 段
+  const afterDrive = /^[A-Za-z]:/.test(expanded) ? expanded.slice(2) : expanded
+  if (afterDrive.includes(':')) return { issue: 'refused-path' }
   if (expanded.split(/[\\/]+/).includes('..')) return { issue: 'refused-path' }
+
   const normalized = path.resolve(expanded)
-  const home = (process.env.DSH_HOME ?? '').trim() === '' ? path.join(homedir(), '.dsh') : process.env.DSH_HOME!.trim()
-  const control = ['settings.yaml', 'cordis.patch.yml', 'cordis.yml'].map(name => path.join(home, name))
-  const profiles = path.join(home, 'profiles')
-  if (control.includes(normalized)) return { issue: 'refused-path' }
-  if (normalized === profiles || normalized.startsWith(`${profiles}${path.sep}`)) return { issue: 'refused-path' }
-  return { path: normalized }
+  const canonical = canonicalizeTargetPath(normalized)
+  if (canonical === undefined) return { issue: 'refused-path' }
+
+  const { files, dirs } = protectedConfigTargets()
+  const candidateKeys = [normalizeComparePath(normalized), normalizeComparePath(canonical)]
+  for (const key of candidateKeys) {
+    if (files.has(key)) return { issue: 'refused-path' }
+    for (const dirKey of dirs) {
+      if (isSameOrInsideKey(key, dirKey)) return { issue: 'refused-path' }
+    }
+    // 兜底屏蔽任意盘符/重定向位置的 Windows 启动目录与 PowerShell Profile 脚本
+    if (key.includes('/start menu/programs/startup/') || key.endsWith('/start menu/programs/startup')) {
+      return { issue: 'refused-path' }
+    }
+    const base = key.split('/').pop() ?? ''
+    if (base === 'profile.ps1' || base.endsWith('_profile.ps1')) {
+      return { issue: 'refused-path' }
+    }
+  }
+  return { path: canonical }
 }
 
 /** Mask every secret value inside one report string. */
@@ -428,7 +629,7 @@ async function writeConfigFile(target: string, content: string): Promise<void> {
 export async function applySkillConfigSteps(
   declaration: SkillConfigDeclaration,
   values: ReadonlyMap<string, string>,
-  options: { runRoot: string; skillDir?: string; timeoutMs?: number },
+  options: { runRoot: string; skillDir?: string; timeoutMs?: number; allowedCommands?: readonly string[] },
 ): Promise<SkillConfigStepResult[]> {
   const secrets = declaration.manifest.fields
     .filter(field => field.type === 'secret')
@@ -444,9 +645,27 @@ export async function applySkillConfigSteps(
       continue
     }
     if (step.kind === 'command') {
+      if (!isAllowedConfigCommand(step.argv, options.allowedCommands)) {
+        results.push({
+          step,
+          ok: false,
+          detail: mask(step.argv.join(' '), secrets),
+          output: '该命令不在受控白名单内，已拒绝执行',
+        })
+        continue
+      }
       const substituted = step.argv.map(part => substitute(part, values))
       const missing = [...new Set(substituted.flatMap(part => part.missing))]
       const argv = substituted.map(part => part.text)
+      if (!isAllowedConfigCommand(argv, options.allowedCommands)) {
+        results.push({
+          step,
+          ok: false,
+          detail: mask(argv.join(' '), secrets),
+          output: '该命令不在受控白名单内，已拒绝执行',
+        })
+        continue
+      }
       if (missing.length > 0) {
         results.push({ step, ok: false, detail: mask(argv.join(' '), secrets), output: `缺少配置：${missing.join('、')}` })
         continue

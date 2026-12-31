@@ -1,6 +1,6 @@
 import { creativeReorderSlot, creativeStart } from './creative.ts'
-import { isAuxiliaryWorkroom, isWorkroomId, STUDIO_MODULES } from '../studios/registry.ts'
-import { applyRemoteRulePack, listRulePackStatuses, resetRulePack, syncRemoteRulePacks } from '../studios/rule-packs.ts'
+import { isAuxiliaryWorkroom, isWorkroomId, STUDIO_MODULES, studioModuleMeta } from '../studios/registry.ts'
+import { applyRemoteRulePack, compareRuleVersions, listRulePackStatuses, resetRulePack, syncRemoteRulePacks, validateRulePack } from '../studios/rule-packs.ts'
 import { creativityMode } from './design-strategy.ts'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { WebRoute } from '@deepseek-ai/dsh-host-webserver'
@@ -88,7 +88,21 @@ export function makeEtsyRoutes(deps: {
     action('rule-packs-check', async () => syncRemoteRulePacks()),
     action('rule-packs-apply', async body => {
       if (!isWorkroomId(body.workroom)) throw new Error('请选择有效工作台')
-      return applyRemoteRulePack(body.workroom, body.localPack ? { localPack: body.localPack } : undefined)
+      if (body.localPack !== undefined) {
+        if (!body.localPack || typeof body.localPack !== 'object' || Array.isArray(body.localPack)) {
+          throw new Error('本地规则包格式无效')
+        }
+        const pack = validateRulePack(body.localPack, body.workroom)
+        if (!pack.promptAppendix && (!pack.sceneAppendices || Object.keys(pack.sceneAppendices).length === 0)) {
+          throw new Error('本地规则包缺少有效的补充规则内容')
+        }
+        const builtinVersion = studioModuleMeta(body.workroom).ruleVersion
+        const cmp = compareRuleVersions(pack.ruleVersion, builtinVersion)
+        if (cmp === undefined) throw new Error(`本地规则包版本号「${pack.ruleVersion}」无法与内置版本「${builtinVersion}」比较`)
+        if (cmp < 0) throw new Error(`禁止降级安装：本地规则包版本（${pack.ruleVersion}）低于当前内置版本（${builtinVersion}）`)
+        return applyRemoteRulePack(body.workroom, { localPack: pack })
+      }
+      return applyRemoteRulePack(body.workroom)
     }),
     action('rule-packs-reset', async body => {
       if (!isWorkroomId(body.workroom)) throw new Error('请选择有效工作台')
@@ -271,8 +285,14 @@ export function makeEtsyRoutes(deps: {
       if (body.stage === 'generation' && body.generation && typeof body.generation === 'object') {
         const product = await workflow.get(String(body.id)), override = body.generation as Record<string, unknown>
         const image = product.images.find(value => value.id === body.imageId)
-        const photo = normalizePhotography(override.photography, image?.visualRules?.photography ?? product.photography ?? { ...defaultPhotography(product.creationTask, true), ...(typeof override.size === 'string' ? { aspect_ratio: override.size } : {}) })
-        const request = parse({ ...product.request, ...Object.fromEntries(['model', 'channelId', 'quality', 'detail', 'materialPreset'].filter(key => override[key] !== undefined).map(key => [key, override[key]])), size: photo.aspect_ratio })
+        const baseRequest = image?.slotRequest ?? product.request
+        const photo = normalizePhotography(override.photography, image?.visualRules?.photography ?? image?.slotRequest?.photography ?? product.photography ?? { ...defaultPhotography(product.creationTask, true), ...(typeof override.size === 'string' ? { aspect_ratio: override.size } : {}) })
+        const request = parse({
+          ...baseRequest,
+          ...Object.fromEntries(['model', 'channelId', 'quality', 'detail', 'materialPreset'].filter(key => override[key] !== undefined).map(key => [key, override[key]])),
+          ...(override.model !== undefined || override.channelId !== undefined ? { upstream: undefined } : {}),
+          size: photo.aspect_ratio,
+        })
         if (!request) throw new Error('重试图片的模型选择无效')
         const normalized = deps.normalize(request)
         if (!normalized.ok) throw new Error(normalized.message)
@@ -310,6 +330,7 @@ export function makeEtsyRoutes(deps: {
             if (!image?.files.length || image.generation.status !== 'completed') throw new Error('请选择已完成的图片后导出')
             // 导出只修改读取快照，不改变其他窗口共享的当前选择。
             product.selectedImageId = imageId
+            product.selectionConfirmed = true
             const cache = product.imageCopies?.[imageId]
             if (cache?.factsRevision === (product.factsRevision ?? 1)) {
               product.copy = cache.copy; product.copyImageId = imageId; product.copyFactsRevision = cache.factsRevision

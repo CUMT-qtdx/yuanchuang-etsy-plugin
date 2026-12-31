@@ -310,3 +310,125 @@ test('免费重下遇到 HTTP 404/410 过期链接时自动清理句柄，引导
   assert.equal(afterExpired.images[0].generation.redownloadAvailable, undefined, '404 过期后不应继续显示免费重下按钮')
   assert.match(afterExpired.images[0].generation.error, /HTTP 404/)
 })
+
+function listenOnHost(server, host) {
+  return new Promise(resolve => {
+    server.listen(0, host, () => {
+      const addr = server.address()
+      resolve({ port: addr.port, baseUrl: `http://${host}:${addr.port}` })
+    })
+  })
+}
+
+test('B13：跨域名 302 重定向清空旧 IP 并重选目标地址，外层重试同样不复用初始域名 IP', async t => {
+  let targetHits = 0
+  const targetServer = http.createServer((req, res) => {
+    targetHits++
+    if (targetHits === 1) {
+      res.writeHead(503, { 'content-type': 'text/plain' })
+      res.end('temporary target error')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'image/png', 'content-length': String(pngBytes.length) })
+    res.end(pngBytes)
+  })
+  const target = await listenOnHost(targetServer, '127.0.0.2')
+  t.after(() => closeServer(targetServer))
+
+  let sourceHits = 0
+  const sourceServer = http.createServer((req, res) => {
+    sourceHits++
+    res.writeHead(302, { location: `${target.baseUrl}/redirected.png` })
+    res.end()
+  })
+  const source = await listenOnHost(sourceServer, '127.0.0.1')
+  t.after(() => closeServer(sourceServer))
+
+  const result = await downloadResultImageBuffer(`${source.baseUrl}/start.png`, {
+    apiUrl: 'https://creative.tokenfree.dev',
+    apiKey: 'sk-should-not-leak',
+    connectTimeoutMs: 2000,
+    idleTimeoutMs: 2000,
+    totalTimeoutMs: 10000,
+    proxyOverride: null,
+  })
+  assert.equal(sourceHits, 1)
+  assert.equal(targetHits, 2)
+  assert.equal(result.finalUrl, `${target.baseUrl}/redirected.png`)
+  assert.equal(Buffer.compare(result.buffer, pngBytes), 0)
+})
+
+test('B13：非法重定向 Location 头返回可读错误而非未捕获异常崩进程', async t => {
+  const server = http.createServer((req, res) => {
+    res.writeHead(302, { location: 'http://[::1' })
+    res.end()
+  })
+  const { baseUrl } = await listenServer(server)
+  t.after(() => closeServer(server))
+
+  await assert.rejects(
+    downloadResultImageBuffer(`${baseUrl}/bad-redirect.png`, {
+      apiUrl: 'https://api.example/v1',
+      apiKey: '',
+      connectTimeoutMs: 2000,
+      idleTimeoutMs: 2000,
+      totalTimeoutMs: 5000,
+      proxyOverride: null,
+    }),
+    err => err?.name === 'ResultDownloadError' && err.stage === 'invalid' && err.recoverable === false && /Location/.test(err.message),
+  )
+})
+
+test('B13：防重定向 SSRF，公网初始地址禁止 302 跳往回环或私网地址', async t => {
+  let internalHits = 0
+  const internalServer = http.createServer((req, res) => {
+    internalHits++
+    res.writeHead(200, { 'content-type': 'image/png' })
+    res.end(pngBytes)
+  })
+  const internal = await listenServer(internalServer)
+  t.after(() => closeServer(internalServer))
+
+  const proxyServer = http.createServer((req, res) => {
+    res.writeHead(302, { location: `${internal.baseUrl}/secret.png` })
+    res.end()
+  })
+  const proxy = await listenServer(proxyServer)
+  t.after(() => closeServer(proxyServer))
+
+  await assert.rejects(
+    downloadResultImageBuffer('http://cdn.invalid/public-image.png', {
+      apiUrl: 'https://api.example/v1',
+      apiKey: '',
+      connectTimeoutMs: 1000,
+      idleTimeoutMs: 1000,
+      totalTimeoutMs: 8000,
+      proxyOverride: proxy.baseUrl,
+    }),
+    err => err?.name === 'ResultDownloadError' && err.stage === 'invalid' && err.errorCode === 'REDIRECT_BLOCKED_PRIVATE',
+  )
+  assert.equal(internalHits, 0, '绝不能向被拦截的回环地址发出请求')
+})
+
+test('S2：诊断记录强制去除 URL query/hash 并脱敏常见云签名参数与 Google/GitHub 密钥', async t => {
+  t.after(() => { clearDiagnostics() })
+  clearDiagnostics()
+  const entry = recordDiagnostic({
+    phase: 'fetch-result',
+    channel: 'TokenFree',
+    model: 'gemini-3.1-flash-image',
+    mode: 'result',
+    url: 'https://d.tokenfree.dev/downloads/a.png?X-Amz-Signature=deadbeef&X-Amz-Credential=AKIA123#frag',
+    method: 'GET',
+    message: 'x-goog-api-key: AIzaSyD1234567890abcdefghijklmno ghp_1234567890abcdefghijklmno',
+    bodyExcerpt: 'https://storage.googleapis.com/b/o.png?X-Goog-Signature=sig1&X-Goog-Credential=cred1&GoogleAccessId=svc@proj.iam&OSSAccessKeyId=LTAI123&q-signature=cos123&sig=azure123&Signature=cf123&X-Amz-Security-Token=tok123',
+    durationMs: 100,
+    hadAuth: false,
+  })
+  assert.equal(entry.url, 'https://d.tokenfree.dev/downloads/a.png')
+  assert.ok(!entry.message.includes('AIzaSyD1234567890abcdefghijklmno'))
+  assert.ok(!entry.message.includes('ghp_1234567890abcdefghijklmno'))
+  for (const secret of ['sig1', 'cred1', 'svc@proj.iam', 'LTAI123', 'cos123', 'azure123', 'cf123', 'tok123']) {
+    assert.ok(!entry.bodyExcerpt?.includes(secret), `签名参数 ${secret} 必须脱敏`)
+  }
+})

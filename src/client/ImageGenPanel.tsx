@@ -2665,7 +2665,7 @@ export function ImageGenPanel(props: {
 
           {/* ------------------------------------------------------- canvas */}
           <section className={css.canvas} data-gallery={isGallery ? 'true' : undefined}>
-          {simpleMode ? <ReferenceStudio channels={config?.channels} historyHost={sidebarHistoryHost} onModelsSaved={async choice => { setModelChannelId(choice.channelId); setModel(choice.model); await scope.load() }} request={() => {
+          {simpleMode ? <ReferenceStudio panelActive={active} channels={config?.channels} historyHost={sidebarHistoryHost} onModelsSaved={async choice => { setModelChannelId(choice.channelId); setModel(choice.model); await scope.load() }} request={() => {
             const preferredModel = model || (defaultModel !== undefined && modeModels.includes(defaultModel) ? defaultModel : '')
             const choice = resolveModelChoice(modeGroups, { channelId: modelChannelId || defaultChannelId, model: preferredModel }, defaultChannelId)
             return { mode: 'edit', prompt: '', model: choice.model, channelId: choice.channelId, n: 1, size, quality, detail }
